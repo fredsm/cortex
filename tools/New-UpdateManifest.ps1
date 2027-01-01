@@ -25,8 +25,9 @@ if ($apkFile.PSIsContainer -or $apkFile.Length -lt 1 -or $apkFile.Length -gt 512
 }
 
 $tools = Join-Path $SdkPath 'build-tools/35.0.0'
-$signer = Join-Path $tools 'apksigner.bat'
-$aapt = Join-Path $tools 'aapt2.exe'
+$onWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+$signer = Join-Path $tools $(if ($onWindows) { 'apksigner.bat' } else { 'apksigner' })
+$aapt = Join-Path $tools $(if ($onWindows) { 'aapt2.exe' } else { 'aapt2' })
 if (-not (Test-Path -LiteralPath $signer) -or -not (Test-Path -LiteralPath $aapt)) {
     throw 'Android SDK Build Tools 35.0.0 are required.'
 }

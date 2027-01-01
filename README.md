@@ -14,18 +14,20 @@ The debug APK is `app/build/outputs/apk/debug/app-debug.apk`. Install it on an A
 
 Use `dev` for ongoing development. [Android CI](.github/workflows/android-ci.yml) builds and lints changes pushed to `dev` or proposed in pull requests to `dev` and `main`. Signed APKs are published through the release process below.
 
-## Build a signed APK with GitHub Actions
+## Prepare release files with GitHub Actions
 
 Push a release-build tag from the commit to build. The last number is the Android version code and must be higher than the published update's code.
 
 ```powershell
-git tag apk-v0.1.3-5
-git push origin refs/tags/apk-v0.1.3-5
+git tag apk-v0.1.4-6
+git push origin refs/tags/apk-v0.1.4-6
 ```
 
-The [Android Release APK workflow](.github/workflows/android-release-apk.yml) builds and lints the release before asking for approval through the `android-release-signing` environment. After approving the signing job on GitHub, download the `cortex-signed-0.1.3-5` artifact from the run. It contains the APK signed with the existing Cortex release certificate. To deliver the APK to installed phones through App Updates, publish it with a generated manifest as described below.
+The [Android Release APK workflow](.github/workflows/android-release-apk.yml) builds and lints the release before asking for approval through the `android-release-signing` environment. After approving the signing job on GitHub, download and extract the `cortex-signed-0.1.4-6` artifact. It contains `cortex-0.1.4.apk` and `cortex-update.json`. The manifest records the final signed APK's version, size, checksum, and GitHub release download URL.
 
-## Deliver an update
+To deliver this build through **App Updates**, attach both files to a draft GitHub release tagged `v0.1.4` and publish it as latest after verifying the assets. Keep the APK filename from the artifact so it matches the manifest URL.
+
+## Prepare and publish a release locally
 
 1. Choose the production application ID and release signing key before the one-time initial install. The current release ID is `app.cortex.android`.
 2. Build each release with a higher `versionCode`. For example, run `.\gradlew.bat :app:assembleRelease -PcortexVersionCode=3 -PcortexVersionName=0.1.2`. Sign the output with the same release key used for the initial install. The Windows signing helper accepts a local keystore and its Windows-protected password file. Keep both outside the repository and retain a secure recovery backup for the signing identity.

@@ -26,7 +26,7 @@ jobs:
         shell: bash
         run: |
           if [[ ! "$GITHUB_REF_NAME" =~ ^apk-v([0-9]+\.[0-9]+\.[0-9]+)-([1-9][0-9]{0,8})$ ]]; then
-            echo 'Use a tag such as apk-v0.1.3-5.' >&2
+            echo 'Use a tag such as apk-v0.1.4-6.' >&2
             exit 1
           fi
           version_name="${BASH_REMATCH[1]}"
@@ -36,6 +36,13 @@ jobs:
             | jq -er 'select(.applicationId == "app.cortex.android") | .versionCode | select(type == "number" and . >= 1 and (. == floor))')
           if (( version_code <= latest_code )); then
             echo "Choose a version code above the published version code $latest_code." >&2
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/v$version_name" >/dev/null; then
+            echo "Release tag v$version_name already exists. Choose a new version name." >&2
+            exit 1
+          elif [[ $? -ne 2 ]]; then
+            echo "Could not verify whether release tag v$version_name already exists." >&2
             exit 1
           fi
           printf 'name=%s\ncode=%s\n' "$version_name" "$version_code" >> "$GITHUB_OUTPUT"
@@ -138,10 +145,29 @@ jobs:
             exit 1
           fi
 
-      - name: Upload the verified signed APK
+      - name: Check out the manifest generator
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          path: release-tools
+          sparse-checkout: tools/New-UpdateManifest.ps1
+          sparse-checkout-cone-mode: false
+
+      - name: Generate the update manifest from the signed APK
+        shell: pwsh
+        run: |
+          $version = $env:VERSION_NAME
+          $apk = "cortex-$version.apk"
+          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$version/$apk"
+          & ./release-tools/tools/New-UpdateManifest.ps1 -Apk "signed/$apk" -ApkUrl $url `
+            -OutputPath signed/cortex-update.json -Notes "Cortex $version"
+
+      - name: Upload the signed APK and update manifest
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: cortex-signed-${{ needs.build.outputs.version-name }}-${{ needs.build.outputs.version-code }}
-          path: signed/cortex-${{ needs.build.outputs.version-name }}.apk
+          path: |
+            signed/cortex-${{ needs.build.outputs.version-name }}.apk
+            signed/cortex-update.json
           if-no-files-found: error
           retention-days: 14
