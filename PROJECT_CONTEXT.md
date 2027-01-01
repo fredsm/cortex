@@ -21,7 +21,7 @@ Cortex has an app-wide Performance, Normal, or Power Saving profile for Maps, GP
 
 On 2027-01-01, ongoing Android development moved to `dev`, tracking `origin/dev`, from the `4f4b2cc` baseline. The shell uses Java 17 and Android views, with SDK 35 and minimum Android 9. It includes the four feature menus, Settings, a persisted power profile, and Add-ons and App Updates screens. The updater verifies release metadata and APKs, retries transient failures, persists verified downloads, and reconciles install attempts against the installed version. Debug uses `app.cortex.android.debug`. The Android CI workflow builds and lints code pushes to `dev` and pull requests targeting `dev` or `main`.
 
-The local debug build and lint passed before the first `dev` check-in. The installed Gradle wrapper matched the published checksum, and CI pins the Gradle distribution checksum. GitHub-hosted CI is pending the push.
+The Android baseline and workflow were pushed in `f217652`. The local debug build, lint, and actionlint checks passed. The Gradle wrapper matched the published checksum. The first [hosted CI run](https://github.com/fredsm/cortex/actions/runs/53204018338) was queued for a runner at verification.
 
 The hardened Android 15 emulator run recovered from transient HTTP failures, a truncated transfer, a force-stop, and installer cancellation. `:app:assembleRelease` and `:app:lintRelease` passed. Release application ID is `app.cortex.android`, with the public `fredsm/cortex` GitHub Releases feed preconfigured. Signed binary releases `v0.1.1` (starter, code 2) and `v0.1.2` (latest update, code 3) are public. Both APK downloads match the locally signed artifacts, and the stable manifest URL serves `0.1.2`. The release tags reference `4f4b2cc`, the GitHub baseline at publication. The release key is stored outside the Git checkout, with a Windows-protected password.
 
@@ -41,3 +41,4 @@ On the target phone, install the signed starter from `v0.1.1` once and use Setti
 
 - 38c363c Initial commit
 - 4f4b2cc Document project context and Codex handover workflow
+- f217652 Add Cortex Android baseline and dev CI
