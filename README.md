@@ -19,11 +19,11 @@ Use `dev` for ongoing development. [Android CI](.github/workflows/android-ci.yml
 Push a release-build tag from the commit to build. The last number is the Android version code and must be higher than the published update's code.
 
 ```powershell
-git tag apk-v0.1.3-4
-git push origin refs/tags/apk-v0.1.3-4
+git tag apk-v0.1.3-5
+git push origin refs/tags/apk-v0.1.3-5
 ```
 
-The [Android Release APK workflow](.github/workflows/android-release-apk.yml) builds and lints the release before asking for approval through the `android-release-signing` environment. After approving the signing job on GitHub, download the `cortex-signed-0.1.3-4` artifact from the run. It contains the APK signed with the existing Cortex release certificate. To deliver the APK to installed phones through App Updates, publish it with a generated manifest as described below.
+The [Android Release APK workflow](.github/workflows/android-release-apk.yml) builds and lints the release before asking for approval through the `android-release-signing` environment. After approving the signing job on GitHub, download the `cortex-signed-0.1.3-5` artifact from the run. It contains the APK signed with the existing Cortex release certificate. To deliver the APK to installed phones through App Updates, publish it with a generated manifest as described below.
 
 ## Deliver an update
 
