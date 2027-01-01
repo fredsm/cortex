@@ -30,21 +30,21 @@ To deliver this build through **App Updates**, attach both files to a draft GitH
 ## Prepare and publish a release locally
 
 1. Choose the production application ID and release signing key before the one-time initial install. The current release ID is `app.cortex.android`.
-2. Build each release with a higher `versionCode`. For example, run `.\gradlew.bat :app:assembleRelease -PcortexVersionCode=3 -PcortexVersionName=0.1.2`. Sign the output with the same release key used for the initial install. The Windows signing helper accepts a local keystore and its Windows-protected password file. Keep both outside the repository and retain a secure recovery backup for the signing identity.
+2. Build each release with a higher `versionCode`. For example, run `.\gradlew.bat :app:assembleRelease -PcortexVersionCode=6 -PcortexVersionName=0.1.4`. Sign the output with the same release key used for the initial install. The Windows signing helper accepts a local keystore and its Windows-protected password file. Keep both outside the repository and retain a secure recovery backup for the signing identity.
 
    ```powershell
    .\tools\Sign-ReleaseApk.ps1 -UnsignedApk .\app\build\outputs\apk\release\app-release-unsigned.apk `
-       -OutputPath .\dist\0.1.2\cortex-0.1.2.apk `
+       -OutputPath .\dist\0.1.4\cortex-0.1.4.apk `
        -Keystore ..\release-signing\cortex-release.p12 `
        -ProtectedPasswordFile ..\release-signing\cortex-release-password.dpapi
    ```
 3. Generate `cortex-update.json` from the final signed APK and use its versioned HTTPS download URL. Pass the deployed APK as `-PreviousApk` to check the application ID, signing certificate, and increasing version code before publishing.
 
    ```powershell
-   .\tools\New-UpdateManifest.ps1 -Apk .\dist\0.1.2\cortex-0.1.2.apk `
-       -PreviousApk .\dist\0.1.1\cortex-0.1.1.apk `
-       -OutputPath .\dist\0.1.2\cortex-update.json `
-       -ApkUrl https://github.com/fredsm/cortex/releases/download/v0.1.2/cortex-0.1.2.apk `
+   .\tools\New-UpdateManifest.ps1 -Apk .\dist\0.1.4\cortex-0.1.4.apk `
+       -PreviousApk .\dist\0.1.3\cortex-0.1.3.apk `
+       -OutputPath .\dist\0.1.4\cortex-update.json `
+       -ApkUrl https://github.com/fredsm/cortex/releases/download/v0.1.4/cortex-0.1.4.apk `
        -Notes 'Cortex update'
    ```
 
