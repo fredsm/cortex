@@ -1,0 +1,39 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'app.cortex.android'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'app.cortex.android'
+        minSdk 28
+        targetSdk 35
+        versionCode providers.gradleProperty('cortexVersionCode').getOrElse('2').toInteger()
+        versionName providers.gradleProperty('cortexVersionName').getOrElse('0.1.1')
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix '.debug'
+            buildConfigField 'String', 'DEFAULT_UPDATE_SOURCE', '""'
+        }
+        release {
+            buildConfigField 'String', 'DEFAULT_UPDATE_SOURCE', '"https://github.com/fredsm/cortex/releases/latest/download/cortex-update.json"'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.core:core:1.15.0'
+}

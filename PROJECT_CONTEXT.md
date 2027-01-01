@@ -1,21 +1,43 @@
 # Cortex | Project handover
 
-Recovery snapshot from main at 38c363c. Check the current branch and working tree before resuming.
+## Product scope
 
-New repository. The initial commit contains a README heading. No prior scope, technology choices or product requirements were found in the recovered records.
+Cortex is Fred's custom all-in-one Android app for remote integrations, device data, and standalone tools. The initial scope includes:
+
+- Provide standalone map and GPS tools with PMTiles and satellite imagery, track logging and playback, waypoints, saved places, and a car finder.
+- Provide a gateway with custom parsers, a TLS receiver option, and configurable payload encryption.
+- Run automation rules for Android, Cortex features, and external integrations.
+- Share supported data with Callisto and other devices over Bluetooth Low Energy (BLE). Cortex can stage, cache, and deliver packages locally. Conflux and Master are potential remote integrations with their own roles.
+
+Each feature has its own top-level menu in Cortex. Feature-specific actions and settings belong in submenus within that feature.
+
+Self-update is the first release milestone after the one-time APK install. Cortex checks for and installs newer releases from GitHub Releases or a local CDN directly from the phone. The design is a working baseline that can evolve as features are built.
+
+Add-ons should install and update independently of the base APK. Feature add-ons can contribute their own top-level menu entry and submenus. Data packages can extend an existing feature. The draft uses versioned data and configuration packages first, with separately installed Android companion APKs as an option for executable extensions. Callisto is the reference for the user experience. Its add-on format and any reuse are unverified.
+
+Cortex has an app-wide Performance, Normal, or Power Saving profile for Maps, GPS, BLE, Gateway, Automation, and eligible background work. Normal is the proposed default. The design uses one workload policy across built-in features and compatible add-ons, with Android battery and thermal state informing the effective behavior.
 
 ## Last verified repository state
 
-No previous implementation to migrate. Keep Cortex separate from the five existing codebases.
+On 2027-01-01, ongoing Android development moved to `dev`, tracking `origin/dev`, from the `4f4b2cc` baseline. The shell uses Java 17 and Android views, with SDK 35 and minimum Android 9. It includes the four feature menus, Settings, a persisted power profile, and Add-ons and App Updates screens. The updater verifies release metadata and APKs, retries transient failures, persists verified downloads, and reconciles install attempts against the installed version. Debug uses `app.cortex.android.debug`. The Android CI workflow builds and lints code pushes to `dev` and pull requests targeting `dev` or `main`.
+
+The local debug build and lint passed before the first `dev` check-in. The installed Gradle wrapper matched the published checksum, and CI pins the Gradle distribution checksum. GitHub-hosted CI is pending the push.
+
+The hardened Android 15 emulator run recovered from transient HTTP failures, a truncated transfer, a force-stop, and installer cancellation. `:app:assembleRelease` and `:app:lintRelease` passed. Release application ID is `app.cortex.android`, with the public `fredsm/cortex` GitHub Releases feed preconfigured. Signed binary releases `v0.1.1` (starter, code 2) and `v0.1.2` (latest update, code 3) are public. Both APK downloads match the locally signed artifacts, and the stable manifest URL serves `0.1.2`. The release tags reference `4f4b2cc`, the GitHub baseline at publication. The release key is stored outside the Git checkout, with a Windows-protected password.
+
+An Android 15 emulator installed the exact signed `0.1.1` APK, discovered `0.1.2` from GitHub, and installed it using Cortex and Android's installer. A retry resolved the initial HTTP 404 shortly after publication. The power profile persisted, and a subsequent check reported up to date. The emulator used an ADB grant for install-source permission. No physical phone appeared in ADB.
 
 ## What to check next
 
-Establish the first use case and expected behavior with Fred before choosing a stack or importing another project’s conventions.
+On the target phone, install the signed starter from `v0.1.1` once and use Settings → App Updates to install `v0.1.2`. Validate Android's install-source permission and confirm the installed version before Maps. Use a version code above 3 for the next published update and keep the same release signing identity. Then prove independent add-on updates, introduce the power profile with Maps, and tune its workload on the phone. Review a Callisto add-on example before fixing Cortex's package interfaces. Map inputs, the first Callisto BLE payload and acknowledgment behavior, gateway deployment, parser rules, and automation permissions are still open.
 
 ## Repository references
 
-- README.md
+- `DESIGN.md` for feature requirements, navigation, architecture, and proposed acceptance checks.
+- `README.md` for development and signed release instructions.
+- `.github/workflows/android-ci.yml` for continuous integration on `dev`.
 
 ## Recent changes
 
 - 38c363c Initial commit
+- 4f4b2cc Document project context and Codex handover workflow
