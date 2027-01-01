@@ -19,13 +19,13 @@ Use `dev` for ongoing development. [Android CI](.github/workflows/android-ci.yml
 Push a release-build tag from the commit to build. The last number is the Android version code and must be higher than the published update's code.
 
 ```powershell
-git tag apk-v0.1.4-6
-git push origin refs/tags/apk-v0.1.4-6
+git tag apk-v0.1.5-7
+git push origin refs/tags/apk-v0.1.5-7
 ```
 
-The [Android Release APK workflow](.github/workflows/android-release-apk.yml) builds and lints the release before asking for approval through the `android-release-signing` environment. After approving the signing job on GitHub, download and extract the `cortex-signed-0.1.4-6` artifact. It contains `cortex-0.1.4.apk` and `cortex-update.json`. The manifest records the final signed APK's version, size, checksum, and GitHub release download URL.
+The [Android Release APK workflow](.github/workflows/android-release-apk.yml) builds and lints the release before asking for approval through the `android-release-signing` environment. After approval, the workflow signs the APK, generates `cortex-update.json`, and checks that the manifest matches the APK. It publishes both files as the latest GitHub release under the public tag (for example, `v0.1.5`) at the same commit as the build tag.
 
-To deliver this build through **App Updates**, attach both files to a draft GitHub release tagged `v0.1.4` and publish it as latest after verifying the assets. Keep the APK filename from the artifact so it matches the manifest URL.
+**App Updates** reads the latest published manifest. For an ADB install, download the signed APK from the release page. The workflow also keeps both files in the signed Actions artifact for 14 days.
 
 ## Prepare and publish a release locally
 

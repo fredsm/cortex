@@ -171,3 +171,60 @@ jobs:
             signed/cortex-update.json
           if-no-files-found: error
           retention-days: 14
+
+  publish:
+    name: Publish GitHub release
+    needs: [build, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: android-release-publish
+      cancel-in-progress: false
+    env:
+      VERSION_NAME: ${{ needs.build.outputs.version-name }}
+      VERSION_CODE: ${{ needs.build.outputs.version-code }}
+      RELEASE_COMMIT: ${{ github.sha }}
+    steps:
+      - name: Download the signed release files
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: cortex-signed-${{ needs.build.outputs.version-name }}-${{ needs.build.outputs.version-code }}
+          path: signed
+
+      - name: Publish the APK and update manifest as latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          tag="v$VERSION_NAME"
+          apk="cortex-$VERSION_NAME.apk"
+          manifest=signed/cortex-update.json
+          checksum=$(sha256sum "signed/$apk" | cut -d ' ' -f 1)
+          size=$(wc -c < "signed/$apk")
+          jq -e --arg name "$VERSION_NAME" --argjson code "$VERSION_CODE" \
+            --arg checksum "$checksum" --argjson size "$size" \
+            --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$apk" \
+            '.applicationId == "app.cortex.android" and .versionName == $name and .versionCode == $code
+             and .sha256 == $checksum and .sizeBytes == $size and .apkUrl == $url' "$manifest" >/dev/null
+
+          latest_code=$(curl --fail --silent --show-error --location --retry 3 --max-time 30 \
+            "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/cortex-update.json" \
+            | jq -er 'select(.applicationId == "app.cortex.android") | .versionCode | select(type == "number" and . >= 1 and (. == floor))')
+          if (( VERSION_CODE <= latest_code )); then
+            echo "Version code $VERSION_CODE must be above the published code $latest_code." >&2
+            exit 1
+          fi
+
+          if release=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish); then
+            if ! jq -e --arg commit "$RELEASE_COMMIT" '.isDraft and .targetCommitish == $commit' <<< "$release" >/dev/null; then
+              echo "Release $tag already exists and is not a draft for this commit." >&2
+              exit 1
+            fi
+            gh release upload "$tag" "signed/$apk" "$manifest" --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$tag" --draft=false --latest --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$tag" "signed/$apk" "$manifest" --target "$RELEASE_COMMIT" \
+              --title "Cortex $VERSION_NAME" --notes "Cortex $VERSION_NAME" --latest --repo "$GITHUB_REPOSITORY"
+          fi
