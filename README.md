@@ -14,6 +14,17 @@ The debug APK is `app/build/outputs/apk/debug/app-debug.apk`. Install it on an A
 
 Use `dev` for ongoing development. [Android CI](.github/workflows/android-ci.yml) builds and lints changes pushed to `dev` or proposed in pull requests to `dev` and `main`. Signed APKs are published through the release process below.
 
+## Build a signed APK with GitHub Actions
+
+Push a release-build tag from the commit to build. The last number is the Android version code and must be higher than the published update's code.
+
+```powershell
+git tag apk-v0.1.3-4
+git push origin refs/tags/apk-v0.1.3-4
+```
+
+The [Android Release APK workflow](.github/workflows/android-release-apk.yml) builds and lints the release before asking for approval through the `android-release-signing` environment. After approving the signing job on GitHub, download the `cortex-signed-0.1.3-4` artifact from the run. It contains the APK signed with the existing Cortex release certificate. To deliver the APK to installed phones through App Updates, publish it with a generated manifest as described below.
+
 ## Deliver an update
 
 1. Choose the production application ID and release signing key before the one-time initial install. The current release ID is `app.cortex.android`.

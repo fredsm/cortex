@@ -23,7 +23,9 @@ On 2027-01-01, ongoing Android development moved to `dev`, tracking `origin/dev`
 
 The Android baseline and workflow were pushed in `f217652`. The local debug build, lint, and actionlint checks passed. The Gradle wrapper matched the published checksum. The first [hosted CI run](https://github.com/fredsm/cortex/actions/runs/53204018338) was queued for a runner at verification.
 
-The hardened Android 15 emulator run recovered from transient HTTP failures, a truncated transfer, a force-stop, and installer cancellation. `:app:assembleRelease` and `:app:lintRelease` passed. Release application ID is `app.cortex.android`, with the public `fredsm/cortex` GitHub Releases feed preconfigured. Signed binary releases `v0.1.1` (starter, code 2) and `v0.1.2` (latest update, code 3) are public. Both APK downloads match the locally signed artifacts, and the stable manifest URL serves `0.1.2`. The release tags reference `4f4b2cc`, the GitHub baseline at publication. The release key is stored outside the Git checkout, with a Windows-protected password.
+On 2027-01-01, the owner chose GitHub-hosted release signing. The `android-release-signing` environment restricts access to `apk-v*` tags and requires owner approval. Both encrypted signing secrets were verified by name. The separate release workflow builds an unsigned APK, signs it on an approved runner, and checks the published Cortex certificate before uploading the signed APK as an artifact. Workflow validation passed locally. Hosted signing is pending the first tagged run and its approval.
+
+The hardened Android 15 emulator run recovered from transient HTTP failures, a truncated transfer, a force-stop, and installer cancellation. `:app:assembleRelease` and `:app:lintRelease` passed. Release application ID is `app.cortex.android`, with the public `fredsm/cortex` GitHub Releases feed preconfigured. Signed binary releases `v0.1.1` (starter, code 2) and `v0.1.2` (latest update, code 3) are public. Both APK downloads match the locally signed artifacts, and the stable manifest URL serves `0.1.2`. The release tags reference `4f4b2cc`, the GitHub baseline at publication. The original release keystore and Windows-protected password remain available outside the Git checkout.
 
 An Android 15 emulator installed the exact signed `0.1.1` APK, discovered `0.1.2` from GitHub, and installed it using Cortex and Android's installer. A retry resolved the initial HTTP 404 shortly after publication. The power profile persisted, and a subsequent check reported up to date. The emulator used an ADB grant for install-source permission. No physical phone appeared in ADB.
 
@@ -36,6 +38,7 @@ On the target phone, install the signed starter from `v0.1.1` once and use Setti
 - `DESIGN.md` for feature requirements, navigation, architecture, and proposed acceptance checks.
 - `README.md` for development and signed release instructions.
 - `.github/workflows/android-ci.yml` for continuous integration on `dev`.
+- `.github/workflows/android-release-apk.yml` for approval-gated signing of APK build tags.
 
 ## Recent changes
 
