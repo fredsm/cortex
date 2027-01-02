@@ -51,7 +51,7 @@ public final class MapsActivity extends Activity {
     private static final int LOCATION_PERMISSION = 2;
     private static final int NOTIFICATION_PERMISSION = 3;
     private static final int CAR_FINDER = 4;
-    private static final int PLAYBACK_SPEED = 10;
+    private static final int[] PLAYBACK_SPEEDS = {1, 5, 10, 25};
     private static final int SEEK_STEPS = 1_000;
     private static final ExecutorService ARCHIVE_IO = Executors.newSingleThreadExecutor();
 
@@ -64,7 +64,9 @@ public final class MapsActivity extends Activity {
     private Button importButton;
     private Button libraryButton;
     private Button recordButton;
+    private Button pauseRecordingButton;
     private Button playButton;
+    private Button playbackRateButton;
     private TextView mapStatus;
     private TextView trackStatus;
     private SeekBar timeline;
@@ -75,8 +77,10 @@ public final class MapsActivity extends Activity {
     private int activeFixes;
     private long selectedTrack;
     private List<MapStore.Fix> route = Collections.emptyList();
-    private long[] offsets = new long[0];
+    private TrackTimeline trackTimeline = new TrackTimeline(Collections.emptyList());
+    private int playbackSpeed = 10;
     private long playbackOffset;
+    private long displayedPlaybackPosition;
     private long playbackStarted = -1;
     private int playheadIndex;
     private boolean started;
@@ -115,6 +119,7 @@ public final class MapsActivity extends Activity {
     private void buildScreen(Bundle state) {
         MapLibre.getInstance(this);
         selectedTrack = state == null ? 0 : state.getLong("selected_track");
+        playbackSpeed = state == null ? 10 : state.getInt("playback_speed", 10);
         centered = state != null && state.getBoolean("map_centered");
 
         LinearLayout content = new LinearLayout(this);
@@ -170,14 +175,19 @@ public final class MapsActivity extends Activity {
         button(gpsTools, "Live GPS", () -> startActivity(new Intent(this, GpsToolsActivity.class)));
         button(gpsTools, "Car Finder", () -> startActivityForResult(
             new Intent(this, GpsToolsActivity.class).putExtra(GpsToolsActivity.CAR_MODE, true), CAR_FINDER));
+        pauseRecordingButton = button(gpsTools, "Pause GPS", () -> TrackRecorder.togglePause(this));
+        pauseRecordingButton.setVisibility(View.GONE);
         trackStatus = label("Long-press the map to save a waypoint.", 13);
         content.addView(trackStatus);
 
         LinearLayout playback = row(content);
         playButton = new Button(this);
-        playButton.setText("Play 10×");
+        playButton.setText("Play");
         playButton.setOnClickListener(button -> togglePlayback());
         playback.addView(playButton);
+        playbackRateButton = new Button(this);
+        playbackRateButton.setOnClickListener(button -> choosePlaybackSpeed());
+        playback.addView(playbackRateButton);
         timeline = new SeekBar(this);
         timeline.setContentDescription("Track position");
         timeline.setMax(SEEK_STEPS);
@@ -185,7 +195,7 @@ public final class MapsActivity extends Activity {
             @Override public void onStartTrackingTouch(SeekBar bar) { pausePlayback(); }
             @Override public void onStopTrackingTouch(SeekBar bar) {}
             @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
-                if (fromUser && offsets.length > 0) {
+                if (fromUser && !route.isEmpty()) {
                     seek(duration() * progress / SEEK_STEPS, true);
                 }
             }
@@ -467,6 +477,7 @@ public final class MapsActivity extends Activity {
 
     private void showTracks() {
         List<MapStore.Track> tracks = store.tracks();
+        tracks.removeIf(track -> track.id() == TrackRecorder.activeTrack());
         if (tracks.isEmpty()) {
             message("No tracks saved yet.");
             return;
@@ -507,8 +518,10 @@ public final class MapsActivity extends Activity {
             refreshPlaybackControls();
         }
         recordButton.setText(recording == 0 ? "Record GPS" : "Stop GPS");
+        pauseRecordingButton.setVisibility(recording == 0 ? View.GONE : View.VISIBLE);
+        pauseRecordingButton.setText(TrackRecorder.paused() ? "Resume GPS" : "Pause GPS");
         if (playbackStarted >= 0) {
-            long position = Math.min(duration(), playbackOffset + (SystemClock.elapsedRealtime() - playbackStarted) * PLAYBACK_SPEED);
+            long position = currentPlaybackPosition();
             seek(position, true);
             if (position == duration()) {
                 pausePlayback();
@@ -518,7 +531,7 @@ public final class MapsActivity extends Activity {
         if (recording != 0) {
             trackStatus.setText(status.isEmpty() ? "Recording · " + count + " fixes" : status);
         } else if (selectedTrack != 0 && !route.isEmpty()) {
-            trackStatus.setText(route.size() + " fixes · " + (duration() / 1_000) + " s");
+            trackStatus.setText(trackSummary());
         } else {
             trackStatus.setText(status.isEmpty() ? "Long-press the map to save a waypoint." : status);
         }
@@ -528,13 +541,10 @@ public final class MapsActivity extends Activity {
     private void setRoute(List<MapStore.Fix> points) {
         pausePlayback();
         route = points;
-        offsets = new long[points.size()];
-        for (int index = 1; index < offsets.length; index++) {
-            long elapsed = points.get(index).time() - points.get(index - 1).time();
-            offsets[index] = offsets[index - 1] + Math.max(1, elapsed);
-        }
+        trackTimeline = new TrackTimeline(points);
         playheadIndex = 0;
         playbackOffset = 0;
+        displayedPlaybackPosition = 0;
         timeline.setProgress(0);
         if (map != null) {
             map.getStyle(this::renderRoute);
@@ -543,19 +553,56 @@ public final class MapsActivity extends Activity {
     }
 
     private void renderRoute(Style style) {
-        MapStyle.track(style, route);
+        MapStyle.track(style, route, trackTimeline.segments);
         MapStyle.playhead(style, route.isEmpty() ? null
             : route.get(selectedTrack == 0 ? route.size() - 1 : playheadIndex));
     }
 
-    private long duration() { return offsets.length == 0 ? 0 : offsets[offsets.length - 1]; }
+    private long duration() { return trackTimeline.duration(); }
+
+    private String trackSummary() {
+        double distance = trackTimeline.distanceMeters;
+        String length = distance >= 1_000
+            ? String.format(Locale.getDefault(), "%.2f km", distance / 1_000)
+            : String.format(Locale.getDefault(), "%.0f m", distance);
+        long seconds = trackTimeline.recordedMillis / 1_000;
+        String elapsed = seconds >= 60 ? (seconds / 60) + " min " + (seconds % 60) + " s" : seconds + " s";
+        int gaps = Math.max(0, trackTimeline.segments.size() - 1);
+        String summary = length + " · " + elapsed + " recorded · " + route.size() + " fixes";
+        if (gaps > 0) {
+            summary += " · " + gaps + (gaps == 1 ? " gap" : " gaps");
+        }
+        if (duration() > 0) {
+            summary += "\nPlayback " + playbackTime(displayedPlaybackPosition) + " / " + playbackTime(duration());
+        }
+        MapStore.Fix fix = route.get(playheadIndex);
+        if (fix.altitude() != null || fix.speed() != null || fix.accuracy() != null) {
+            StringBuilder sample = new StringBuilder(summary).append("\nCurrent playback fix");
+            if (fix.speed() != null) {
+                sample.append(String.format(Locale.getDefault(), " · %.1f km/h", fix.speed() * 3.6));
+            }
+            if (fix.altitude() != null) {
+                sample.append(String.format(Locale.getDefault(), " · %.0f m alt", fix.altitude()));
+            }
+            if (fix.accuracy() != null) {
+                sample.append(String.format(Locale.getDefault(), " · ±%.0f m", fix.accuracy()));
+            }
+            return sample.toString();
+        }
+        return summary;
+    }
+
+    private static String playbackTime(long millis) {
+        long seconds = millis / 1_000;
+        return String.format(Locale.getDefault(), "%d:%02d", seconds / 60, seconds % 60);
+    }
 
     private void seek(long position, boolean follow) {
-        if (offsets.length == 0) {
+        if (route.isEmpty()) {
             return;
         }
-        int index = java.util.Arrays.binarySearch(offsets, position);
-        int next = index >= 0 ? index : Math.max(0, -index - 2);
+        int next = trackTimeline.pointAt(position);
+        displayedPlaybackPosition = position;
         if (playbackStarted < 0) {
             playbackOffset = position;
         }
@@ -585,7 +632,7 @@ public final class MapsActivity extends Activity {
 
     private void pausePlayback() {
         if (playbackStarted >= 0) {
-            playbackOffset = Math.min(duration(), playbackOffset + (SystemClock.elapsedRealtime() - playbackStarted) * PLAYBACK_SPEED);
+            playbackOffset = currentPlaybackPosition();
             playbackStarted = -1;
         }
         if (playButton != null) {
@@ -593,10 +640,37 @@ public final class MapsActivity extends Activity {
         }
     }
 
+    private long currentPlaybackPosition() {
+        return Math.min(duration(), playbackOffset + (SystemClock.elapsedRealtime() - playbackStarted) * playbackSpeed);
+    }
+
+    private void choosePlaybackSpeed() {
+        String[] options = new String[PLAYBACK_SPEEDS.length];
+        int selected = 0;
+        for (int index = 0; index < options.length; index++) {
+            options[index] = PLAYBACK_SPEEDS[index] + "×";
+            if (PLAYBACK_SPEEDS[index] == playbackSpeed) {
+                selected = index;
+            }
+        }
+        new AlertDialog.Builder(this).setTitle("Playback speed").setSingleChoiceItems(options, selected, (dialog, which) -> {
+            if (playbackStarted >= 0) {
+                playbackOffset = currentPlaybackPosition();
+                playbackStarted = SystemClock.elapsedRealtime();
+            }
+            playbackSpeed = PLAYBACK_SPEEDS[which];
+            refreshPlaybackControls();
+            dialog.dismiss();
+        }).setNegativeButton("Close", null).show();
+    }
+
     private void refreshPlaybackControls() {
         boolean canPlay = selectedTrack != 0 && duration() > 0;
         playButton.setEnabled(canPlay);
-        playButton.setText(playbackStarted < 0 ? "Play 10×" : "Pause");
+        playButton.setText(playbackStarted < 0 ? "Play" : "Pause");
+        playbackRateButton.setText(playbackSpeed + "×");
+        playbackRateButton.setContentDescription("Playback speed " + playbackSpeed + " times");
+        playbackRateButton.setEnabled(canPlay);
         timeline.setEnabled(canPlay);
     }
 
@@ -704,6 +778,7 @@ public final class MapsActivity extends Activity {
         }
         state.putBundle("map", mapState);
         state.putLong("selected_track", selectedTrack);
+        state.putInt("playback_speed", playbackSpeed);
         state.putBoolean("map_centered", centered);
     }
 }

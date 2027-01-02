@@ -15,7 +15,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 final class MapStore extends SQLiteOpenHelper {
-    record Fix(double latitude, double longitude, long time) {}
+    record Fix(double latitude, double longitude, long time, Long elapsedMillis, boolean segmentStart,
+               Float accuracy, Double altitude, Float speed) {}
     record Waypoint(long id, String name, double latitude, double longitude) {}
     record Track(long id, long started, int points) {}
     record Parking(double latitude, double longitude, long time, float accuracy) {}
@@ -31,7 +32,7 @@ final class MapStore extends SQLiteOpenHelper {
     }
 
     private MapStore(Context context) {
-        super(context, new File(CortexStorage.maps(context), "Data/maps.db").getAbsolutePath(), null, 1);
+        super(context, new File(CortexStorage.maps(context), "Data/maps.db").getAbsolutePath(), null, 2);
         legacy = context.getDatabasePath("maps.db");
         setWriteAheadLoggingEnabled(true);
     }
@@ -44,7 +45,8 @@ final class MapStore extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE waypoints (id INTEGER PRIMARY KEY, name TEXT NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL)");
         db.execSQL("CREATE TABLE tracks (id INTEGER PRIMARY KEY, started INTEGER NOT NULL)");
         db.execSQL("CREATE TABLE fixes (id INTEGER PRIMARY KEY, track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, "
-            + "lat REAL NOT NULL, lon REAL NOT NULL, recorded INTEGER NOT NULL)");
+            + "lat REAL NOT NULL, lon REAL NOT NULL, recorded INTEGER NOT NULL, "
+            + "elapsed_ms INTEGER, segment_start INTEGER NOT NULL DEFAULT 0, accuracy REAL, altitude REAL, speed REAL)");
         db.execSQL("CREATE INDEX fixes_by_track ON fixes (track_id, id)");
         db.execSQL("CREATE TABLE parking (id INTEGER PRIMARY KEY CHECK (id=1), lat REAL NOT NULL, "
             + "lon REAL NOT NULL, recorded INTEGER NOT NULL, accuracy REAL NOT NULL)");
@@ -83,7 +85,13 @@ final class MapStore extends SQLiteOpenHelper {
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        throw new IllegalStateException("Missing Maps database migration");
+        if (oldVersion == 1) {
+            db.execSQL("ALTER TABLE fixes ADD COLUMN elapsed_ms INTEGER");
+            db.execSQL("ALTER TABLE fixes ADD COLUMN segment_start INTEGER NOT NULL DEFAULT 0");
+            db.execSQL("ALTER TABLE fixes ADD COLUMN accuracy REAL");
+            db.execSQL("ALTER TABLE fixes ADD COLUMN altitude REAL");
+            db.execSQL("ALTER TABLE fixes ADD COLUMN speed REAL");
+        }
     }
 
     void saveWaypoint(String name, double lat, double lon) {
@@ -136,6 +144,11 @@ final class MapStore extends SQLiteOpenHelper {
         ContentValues values = position(fix.latitude(), fix.longitude());
         values.put("track_id", track);
         values.put("recorded", fix.time());
+        values.put("elapsed_ms", fix.elapsedMillis());
+        values.put("segment_start", fix.segmentStart() ? 1 : 0);
+        values.put("accuracy", fix.accuracy());
+        values.put("altitude", fix.altitude());
+        values.put("speed", fix.speed());
         getWritableDatabase().insertOrThrow("fixes", null, values);
     }
 
@@ -158,9 +171,13 @@ final class MapStore extends SQLiteOpenHelper {
     List<Fix> fixes(long track) {
         List<Fix> result = new ArrayList<>();
         try (Cursor rows = getReadableDatabase().rawQuery(
-            "SELECT lat, lon, recorded FROM fixes WHERE track_id=? ORDER BY id", new String[]{Long.toString(track)})) {
+            "SELECT lat, lon, recorded, elapsed_ms, segment_start, accuracy, altitude, speed "
+                + "FROM fixes WHERE track_id=? ORDER BY id", new String[]{Long.toString(track)})) {
             while (rows.moveToNext()) {
-                result.add(new Fix(rows.getDouble(0), rows.getDouble(1), rows.getLong(2)));
+                result.add(new Fix(rows.getDouble(0), rows.getDouble(1), rows.getLong(2),
+                    rows.isNull(3) ? null : rows.getLong(3), rows.getInt(4) != 0,
+                    rows.isNull(5) ? null : rows.getFloat(5), rows.isNull(6) ? null : rows.getDouble(6),
+                    rows.isNull(7) ? null : rows.getFloat(7)));
             }
         }
         return result;

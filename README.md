@@ -7,8 +7,8 @@ Cortex is a personal Android workspace for Maps & GPS, Gateway, Automation, and 
 - Open **Maps & GPS → Import PMTiles** and choose a PMTiles v3 archive from Android Files. Cortex keeps a private copy so the map opens without a network connection. **Map library** lists the saved archives, shows their type, size, center, and zoom range, and lets you switch the active map or remove a copy.
 - Use a PNG, JPEG, or WebP raster archive for imagery, or a vector archive with `vector_layers` metadata. Vector maps use Cortex's built-in geometry styling. They display shapes, roads, and points without an external style or font download.
 - Long-press the map or use **Save pin** to name and save a waypoint. Open **Waypoints** to find it on the map or delete it.
-- Tap **Record GPS**, grant precise location, and wait for a GPS fix. Recording continues through the foreground service while the screen is off. Stop from Maps or the recording notification. Cortex saves fixes as they arrive, and the selected power profile sets the requested GPS interval at the start of each recording.
-- Open **Tracks**, choose a recording, then use **Play 10×** or scrub the timeline. The track remains on the device along with saved waypoints.
+- Tap **Record GPS**, grant precise location, and wait for a GPS fix. Recording continues through the foreground service while the screen is off. Pause, resume, or stop from Maps or the recording notification. Pausing releases Cortex's recording request for GPS. Cortex saves fixes as they arrive, starts a new segment after a pause or fix gap, and uses the selected power profile's sampling interval.
+- Open **Tracks** and choose a recording to see distance, recorded time and GPS gaps. Use **Play**, choose a speed from 1× to 25×, or scrub the timeline. Playback skips across gaps without drawing a connecting line or adding the gap to distance and recorded time.
 - Open **Live GPS** to see fix status and age, coordinates, accuracy, altitude, speed, course, and satellites when Android reports them. **Car Finder** saves a fresh parking fix and can show the straight-line distance and compass bearing back to it or open the saved pin on the map.
 - Cortex stores its own files under the private `Cortex/` root. `Maps/Archives` holds imported maps, `Maps/Data` holds the database, and `Updates` holds APK downloads. Opening Maps after upgrading from 0.1.6 migrates the existing map, waypoints, and track fixes.
 
@@ -26,14 +26,16 @@ Use `dev` for ongoing development. [Android CI](.github/workflows/android-ci.yml
 
 ## Prepare release files with GitHub Actions
 
+Continue development on `dev`. A release starts when the owner chooses a build and pushes its release-build tag.
+
 Push a release-build tag from the commit to build. The last number is the Android version code and must be higher than the published update's code.
 
 ```powershell
-git tag apk-v0.1.5-7
-git push origin refs/tags/apk-v0.1.5-7
+git tag apk-v0.1.8-10
+git push origin refs/tags/apk-v0.1.8-10
 ```
 
-The [Android Release APK workflow](.github/workflows/android-release-apk.yml) builds and lints the release before asking for approval through the `android-release-signing` environment. After approval, the workflow signs the APK, generates `cortex-update.json`, and checks that the manifest matches the APK. It publishes both files as the latest GitHub release under the public tag (for example, `v0.1.5`) at the same commit as the build tag.
+The [Android Release APK workflow](.github/workflows/android-release-apk.yml) builds and lints the release before asking for approval through the `android-release-signing` environment. After approval, the workflow signs the APK, generates `cortex-update.json`, and checks that the manifest matches the APK. It publishes both files as the latest GitHub release under the public tag (for example, `v0.1.8`) at the same commit as the build tag.
 
 **App Updates** reads the latest published manifest. For an ADB install, download the signed APK from the release page. The workflow also keeps both files in the signed Actions artifact for 14 days.
 

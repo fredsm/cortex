@@ -9,7 +9,7 @@ import org.maplibre.android.maps.Style;
 import org.maplibre.android.style.sources.GeoJsonSource;
 import org.maplibre.geojson.Feature;
 import org.maplibre.geojson.FeatureCollection;
-import org.maplibre.geojson.LineString;
+import org.maplibre.geojson.MultiLineString;
 import org.maplibre.geojson.Point;
 
 import java.util.ArrayList;
@@ -112,20 +112,27 @@ final class MapStyle {
         }
     }
 
-    static void track(Style style, List<MapStore.Fix> fixes) {
+    static void track(Style style, List<MapStore.Fix> fixes, List<TrackTimeline.Segment> segments) {
         GeoJsonSource source = style.getSourceAs("track");
-        if (fixes.size() < 2) {
-            source.setGeoJson(FeatureCollection.fromFeatures(Collections.emptyList()));
-            return;
-        }
-        // Keep the full recording in SQLite and cap the number of vertices sent to the renderer.
+        List<List<Point>> lines = new ArrayList<>();
+        // Keep the original fixes. Thin each displayed segment independently and retain both ends.
         int stride = Math.max(1, fixes.size() / 5_000);
-        List<Point> points = new ArrayList<>();
-        for (int index = 0; index < fixes.size() - 1; index += stride) {
-            points.add(point(fixes.get(index)));
+        for (TrackTimeline.Segment segment : segments) {
+            if (segment.end() - segment.start() < 2) {
+                continue;
+            }
+            List<Point> points = new ArrayList<>();
+            for (int index = segment.start(); index < segment.end() - 1; index += stride) {
+                points.add(point(fixes.get(index)));
+            }
+            points.add(point(fixes.get(segment.end() - 1)));
+            lines.add(points);
         }
-        points.add(point(fixes.get(fixes.size() - 1)));
-        source.setGeoJson(Feature.fromGeometry(LineString.fromLngLats(points)));
+        if (lines.isEmpty()) {
+            source.setGeoJson(FeatureCollection.fromFeatures(Collections.emptyList()));
+        } else {
+            source.setGeoJson(Feature.fromGeometry(MultiLineString.fromLngLats(lines)));
+        }
     }
 
     static void playhead(Style style, MapStore.Fix fix) {
