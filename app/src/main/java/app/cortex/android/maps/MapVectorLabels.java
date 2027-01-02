@@ -2,7 +2,6 @@ package app.cortex.android.maps;
 
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
@@ -26,13 +25,13 @@ import java.util.Set;
 
 /** Renders labels with the phone's fonts, including when the PMTiles is used offline. */
 final class MapVectorLabels {
-    private static final int MAX_LABELS = 36;
+    private static final int MAX_LABELS = 48;
     private static final int MAX_NAME = 48;
     private Style lastStyle;
     private final Map<String, String> images = new HashMap<>();
     private int imageSequence;
 
-    void update(Style style, MapLibreMap map, OfflineMap archive, MapLayers settings, int width, int height) {
+    void update(Style style, MapLibreMap map, OfflineTileSet archive, MapLayers settings, int width, int height) {
         if (style != lastStyle) {
             lastStyle = style;
             images.clear();
@@ -51,7 +50,8 @@ final class MapVectorLabels {
             if (metadata == null) {
                 continue;
             }
-            switch (MapStyle.vectorGroup(metadata.optString("id"))) {
+            String name = metadata.optString("id");
+            switch (MapStyle.vectorGroup(name)) {
                 case PLACES -> {
                     if (settings.vector(MapLayers.Vector.PLACES)) {
                         placeLayers.add("offline-Point-" + index);
@@ -60,13 +60,16 @@ final class MapVectorLabels {
                 case ROADS -> {
                     if (settings.vector(MapLayers.Vector.STREET_NAMES) && map.getCameraPosition().zoom >= 12) {
                         roadLayers.add("offline-LineString-" + index);
+                        if (MapStyle.streetNameLayer(name)) {
+                            roadLayers.add("offline-Point-" + index);
+                        }
                     }
                 }
                 default -> { }
             }
         }
-        collect(style, map, box, placeLayers, labels, visible);
-        collect(style, map, box, roadLayers, labels, visible);
+        collect(style, map, box, placeLayers, labels, visible, true);
+        collect(style, map, box, roadLayers, labels, visible, false);
         GeoJsonSource source = style.getSourceAs("offline-labels");
         source.setGeoJson(FeatureCollection.fromFeatures(labels));
         images.entrySet().removeIf(entry -> {
@@ -78,7 +81,8 @@ final class MapVectorLabels {
         });
     }
 
-    private void collect(Style style, MapLibreMap map, RectF box, List<String> layers, List<Feature> labels, Set<String> visible) {
+    private void collect(Style style, MapLibreMap map, RectF box, List<String> layers, List<Feature> labels,
+                         Set<String> visible, boolean place) {
         if (layers.isEmpty()) {
             return;
         }
@@ -94,7 +98,7 @@ final class MapVectorLabels {
             String image = images.get(name);
             if (image == null) {
                 image = "cortex-local-label-" + imageSequence++;
-                style.addImage(image, bitmap(name));
+                style.addImage(image, bitmap(name, place));
                 images.put(name, image);
             }
             Feature label = Feature.fromGeometry(position);
@@ -127,26 +131,32 @@ final class MapVectorLabels {
         } else {
             return null;
         }
-        return line.isEmpty() ? null : line.get(line.size() / 2);
+        if (line.size() < 2) {
+            return line.isEmpty() ? null : line.get(0);
+        }
+        Point first = line.get((line.size() - 1) / 2);
+        Point second = line.get((line.size() - 1) / 2 + 1);
+        double longitude = first.longitude() + Math.IEEEremainder(second.longitude() - first.longitude(), 360) / 2;
+        return Point.fromLngLat(Math.IEEEremainder(longitude, 360), (first.latitude() + second.latitude()) / 2);
     }
 
-    private static Bitmap bitmap(String name) {
+    private static Bitmap bitmap(String name, boolean place) {
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        paint.setTextSize(25);
+        paint.setTypeface(Typeface.create("sans-serif", place ? Typeface.BOLD : Typeface.NORMAL));
+        paint.setTextSize(place ? 27 : 22);
         Paint.FontMetrics metrics = paint.getFontMetrics();
         int width = (int) Math.ceil(paint.measureText(name)) + 8;
         int height = (int) Math.ceil(metrics.bottom - metrics.top) + 6;
         Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         bitmap.setDensity(320);
         Canvas canvas = new Canvas(bitmap);
-        paint.setColor(0xFF142123);
-        paint.setStrokeWidth(5);
+        paint.setColor(0xFFFDF9EE);
+        paint.setStrokeWidth(4);
         paint.setStrokeJoin(Paint.Join.ROUND);
         paint.setStyle(Paint.Style.STROKE);
         canvas.drawText(name, 4, 3 - metrics.top, paint);
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Color.WHITE);
+        paint.setColor(place ? 0xFF273734 : 0xFF404036);
         canvas.drawText(name, 4, 3 - metrics.top, paint);
         return bitmap;
     }

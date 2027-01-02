@@ -12,13 +12,7 @@ final class FeatureCatalog {
                    int accent, List<Tool> tools) {}
 
     private final List<Feature> features = immutableList(
-        new Feature("maps", "Maps & GPS", "Explore and record", GlyphView.Glyph.MAP, 0xFFB7D6FF, immutableList(
-            new Tool("Map & offline maps", "Vector basemaps and satellite coverage"),
-            new Tool("Track logger", "Record and save GPS tracks"),
-            new Tool("Track playback", "Review routes on a timeline"),
-            new Tool("Saved places & waypoints", "Mark locations on the map"),
-            new Tool("Find my car", "Save a parking position and find it again")
-        )),
+        new Feature("maps", "Maps & GPS", "Maps, tracks and saved locations", GlyphView.Glyph.MAP, 0xFFB7D6FF, List.of()),
         new Feature("actions", "Actions", "Open your chosen shortcuts", GlyphView.Glyph.BOLT, 0xFFCEF57A, List.of()),
         new Feature("gateway", "Gateway", "Receive and route data", GlyphView.Glyph.GATEWAY, 0xFFFBCDB1, immutableList(
             new Tool("Inputs", "Manage file and network sources"),

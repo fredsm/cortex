@@ -27,13 +27,34 @@ import java.util.List;
 import java.util.zip.GZIPInputStream;
 
 record OfflineMap(File file, String title, boolean vector, JSONArray layers, String attribution,
-                  LatLng center, int zoom, int minZoom, int maxZoom) {
+                  LatLng center, int zoom, int minZoom, int maxZoom, Bounds bounds) {
     private static final int HEADER_BYTES = 127;
     private static final int MAX_METADATA = 4 * 1024 * 1024;
+    private static final Bounds WORLD = new Bounds(-180, -85.051129, 180, 85.051129);
+
+    record Bounds(double west, double south, double east, double north) {
+        double area() {
+            double longitudeSpan = west <= east ? east - west : 360 + east - west;
+            return longitudeSpan * (Math.sin(Math.toRadians(north)) - Math.sin(Math.toRadians(south)));
+        }
+
+        boolean intersects(double tileWest, double tileSouth, double tileEast, double tileNorth) {
+            if (tileSouth > north || tileNorth < south) {
+                return false;
+            }
+            return west <= east ? tileWest <= east && tileEast >= west : tileWest <= east || tileEast >= west;
+        }
+    }
 
     static OfflineMap load(Context context) throws IOException, JSONException {
         String name = preferences(context).getString("archive", "");
-        return name.isEmpty() ? null : read(context, new File(archiveDirectory(context), name));
+        if (!name.isEmpty()) {
+            File file = new File(archiveDirectory(context), name);
+            if (file.isFile()) {
+                return read(context, file);
+            }
+        }
+        return library(context).stream().findFirst().orElse(null);
     }
 
     static List<OfflineMap> library(Context context) throws IOException {
@@ -57,17 +78,29 @@ record OfflineMap(File file, String title, boolean vector, JSONArray layers, Str
     static OfflineMap select(Context context, OfflineMap map) throws IOException, JSONException {
         OfflineMap verified = read(context, map.file());
         if (!preferences(context).edit().putString("archive", map.file().getName())
+            .putBoolean("included." + map.file().getName(), true)
             .putString(preferenceKey(verified.vector()), map.file().getName()).commit()) {
             throw new IOException("Cortex could not save the active map.");
         }
         return verified;
     }
 
+    static boolean included(Context context, OfflineMap map) {
+        return preferences(context).getBoolean("included." + map.file().getName(), true);
+    }
+
+    static OfflineMap include(Context context, OfflineMap map, boolean included) throws IOException, JSONException {
+        if (!preferences(context).edit().putBoolean("included." + map.file().getName(), included).commit()) {
+            throw new IOException("Cortex could not save which maps are included.");
+        }
+        return load(context);
+    }
+
     static OfflineMap selectType(Context context, boolean vector) throws IOException, JSONException {
         String name = preferences(context).getString(preferenceKey(vector), "");
         List<OfflineMap> matches = new ArrayList<>();
         for (OfflineMap map : library(context)) {
-            if (map.vector() == vector) {
+            if (map.vector() == vector && included(context, map)) {
                 matches.add(map);
             }
         }
@@ -90,11 +123,17 @@ record OfflineMap(File file, String title, boolean vector, JSONArray layers, Str
         if (!map.file().delete() && map.file().exists()) {
             throw new IOException("Cortex could not remove the offline copy.");
         }
-        SharedPreferences.Editor changes = settings.edit().remove("title." + name);
+        SharedPreferences.Editor changes = settings.edit().remove("title." + name).remove("included." + name);
         if (active) {
             changes.remove("archive");
         }
         changes.apply();
+        if (active) {
+            List<OfflineMap> candidates = library(context);
+            OfflineMap next = candidates.stream().filter(candidate -> candidate.vector() == map.vector())
+                .findFirst().orElse(candidates.isEmpty() ? null : candidates.get(0));
+            return next == null ? null : select(context, next);
+        }
         return load(context);
     }
 
@@ -121,13 +160,20 @@ record OfflineMap(File file, String title, boolean vector, JSONArray layers, Str
             if (!candidate.renameTo(archiveFile)) {
                 throw new IOException("Cortex could not move the archive into its library.");
             }
-            if (!preferences(context).edit().putString("title." + archiveFile.getName(), title)
-                .putString("archive", archiveFile.getName())
-                .putString(preferenceKey(verified.vector()), archiveFile.getName()).commit()) {
+            SharedPreferences settings = preferences(context);
+            SharedPreferences.Editor changes = settings.edit().putString("title." + archiveFile.getName(), title);
+            if (settings.getString("archive", "").isEmpty()) {
+                changes.putString("archive", archiveFile.getName());
+            }
+            String type = preferenceKey(verified.vector());
+            if (settings.getString(type, "").isEmpty()) {
+                changes.putString(type, archiveFile.getName());
+            }
+            if (!changes.commit()) {
                 throw new IOException("Cortex could not save the imported map.");
             }
             committed = true;
-            return read(context, archiveFile);
+            return load(context);
         } finally {
             if (!committed) {
                 candidate.delete();
@@ -212,8 +258,20 @@ record OfflineMap(File file, String title, boolean vector, JSONArray layers, Str
             String title = preferences(context).getString("title." + file.getName(), fallback.trim().isEmpty() ? "Offline map" : fallback);
             return new OfflineMap(file, title, type == 1, layers, metadata.optString("attribution"),
                 new LatLng(lat, lon), Math.min(Byte.toUnsignedInt(bytes[118]), 22),
-                Byte.toUnsignedInt(bytes[100]), Byte.toUnsignedInt(bytes[101]));
+                Byte.toUnsignedInt(bytes[100]), Byte.toUnsignedInt(bytes[101]), bounds(header));
         }
+    }
+
+    private static Bounds bounds(ByteBuffer header) {
+        double west = header.getInt(102) / 1e7;
+        double south = header.getInt(106) / 1e7;
+        double east = header.getInt(110) / 1e7;
+        double north = header.getInt(114) / 1e7;
+        if (Math.abs(west) > 180 || Math.abs(east) > 180 || Math.abs(south) > 90 || Math.abs(north) > 90 ||
+            west == east || south >= north) {
+            return WORLD;
+        }
+        return new Bounds(west, south, east, north);
     }
 
     private static JSONObject readMetadata(byte[] encoded, byte compression) throws IOException, JSONException {

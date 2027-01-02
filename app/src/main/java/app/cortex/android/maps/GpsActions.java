@@ -21,7 +21,7 @@ public final class GpsActions {
 
     private static void startLogger(Activity activity) {
         if (TrackRecorder.activeTrack() == 0) {
-            openMaps(activity, MapsActivity.START_TRACK);
+            openLogger(activity, TrackLoggerActivity.START);
         } else {
             message(activity, TrackRecorder.paused() ? "Track logger is already running and paused."
                 : "Track logger is already recording.");
@@ -38,7 +38,7 @@ public final class GpsActions {
     }
 
     private static void trackHistory(Activity activity) {
-        openMaps(activity, MapsActivity.TRACK_HISTORY);
+        openLogger(activity, TrackLoggerActivity.HISTORY);
     }
 
     private static void saveCar(Activity activity) {
@@ -57,8 +57,8 @@ public final class GpsActions {
         capture(activity, GpsToolsActivity.Session.PLACE);
     }
 
-    private static void openMaps(Activity activity, String action) {
-        activity.startActivity(new Intent(activity, MapsActivity.class).setAction(action));
+    private static void openLogger(Activity activity, String action) {
+        activity.startActivity(new Intent(activity, TrackLoggerActivity.class).setAction(action));
     }
 
     private static void capture(Activity activity, GpsToolsActivity.Session session) {

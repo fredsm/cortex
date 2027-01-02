@@ -26,7 +26,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.core.content.FileProvider;
-import app.cortex.android.maps.MapsActivity;
+import app.cortex.android.maps.GpsTool;
 
 import java.io.File;
 import java.net.URI;
@@ -131,10 +131,6 @@ public final class MainActivity extends Activity {
     }
 
     private void open(String destination) {
-        if ("maps".equals(destination)) {
-            startActivity(new Intent(this, MapsActivity.class));
-            return;
-        }
         if (POWER.equals(destination)) {
             powerParent = screen;
         }
@@ -163,6 +159,7 @@ public final class MainActivity extends Activity {
             case POWER -> showPowerProfiles();
             case ADD_ONS -> showAddOns();
             case UPDATES -> showUpdates();
+            case "maps" -> showGpsTools();
             case ACTIONS -> showActions();
             case REORDER_ACTIONS -> showActionOrder();
             default -> {
@@ -268,6 +265,15 @@ public final class MainActivity extends Activity {
         }
         if (visible.isEmpty()) {
             add(label("Choose actions to add shortcuts here.", 15, MUTED, "sans-serif"), 16);
+        }
+    }
+
+    private void showGpsTools() {
+        pageHeader("Workspace");
+        heading("Maps & GPS", 30, 22);
+        for (GpsTool tool : GpsTool.values()) {
+            add(actionRow(GlyphView.Glyph.MAP, 0xFFB7D6FF, tool.title, tool.description,
+                SURFACE, () -> tool.open(this)), 10);
         }
     }
 

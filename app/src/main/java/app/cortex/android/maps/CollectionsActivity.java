@@ -112,6 +112,9 @@ public final class CollectionsActivity extends Activity {
             groupButton = rowButton(tools, "All groups", this::chooseGroup);
             rowButton(tools, "Manage groups", this::manageGroups);
             rowButton(tools, "Show group on map", () -> showOnMap(null, null, currentGroup));
+            button(content, "Save current position", () -> startActivity(new Intent(this, GpsToolsActivity.class)
+                .putExtra(GpsToolsActivity.SHORTCUT, GpsToolsActivity.Session.WAYPOINT.name())
+                .putExtra(MAP_GROUP, currentGroup)));
         }
         empty = label(this, "", 15);
         content.addView(empty);
@@ -128,6 +131,11 @@ public final class CollectionsActivity extends Activity {
         if (placesMode && state == null && getIntent().getBooleanExtra(ADD_PLACE, false)) {
             editPlace(null);
         }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        refresh();
     }
 
     private void refresh() {

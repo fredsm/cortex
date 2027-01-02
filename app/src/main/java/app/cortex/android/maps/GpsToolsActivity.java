@@ -215,7 +215,8 @@ public final class GpsToolsActivity extends Activity implements LocationListener
             stopListening();
             if (operation == Session.WAYPOINT) {
                 CollectionsActivity.saveWaypointDialog(this, store, captured.getLatitude(), captured.getLongitude(),
-                    captured.getTime(), captured.hasAltitude() ? captured.getAltitude() : null, MapStore.DEFAULT_GROUP,
+                    captured.getTime(), captured.hasAltitude() ? captured.getAltitude() : null,
+                    getIntent().getLongExtra(CollectionsActivity.MAP_GROUP, MapStore.DEFAULT_GROUP),
                     group -> {
                         Toast.makeText(this, "Waypoint saved.", Toast.LENGTH_SHORT).show();
                         finish();

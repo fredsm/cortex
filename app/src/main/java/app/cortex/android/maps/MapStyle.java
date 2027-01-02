@@ -1,7 +1,5 @@
 package app.cortex.android.maps;
 
-import android.net.Uri;
-
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -22,40 +20,52 @@ import java.util.Locale;
 final class MapStyle {
     private MapStyle() {}
 
-    static Style.Builder build(OfflineMap archive, MapLayers settings) throws JSONException {
+    static Style.Builder build(OfflineTileSet archive, MapLayers settings) throws JSONException {
         JSONObject sources = new JSONObject();
         JSONArray layers = new JSONArray().put(layer("background", "background", null)
-            .put("paint", new JSONObject().put("background-color", "#182627")));
-        if (archive != null) {
+            .put("paint", new JSONObject().put("background-color",
+                archive == null || archive.vector() ? "#E8E5DA" : "#1D2830")));
+        if (archive != null && archive.size() > 0) {
             JSONObject source = new JSONObject()
                 .put("type", archive.vector() ? "vector" : "raster")
-                .put("url", "pmtiles://" + Uri.fromFile(archive.file()))
                 .put("attribution", archive.attribution());
+            if (archive.directUrl() != null) {
+                source.put("url", archive.directUrl());
+            } else {
+                source.put("tiles", new JSONArray().put(archive.tileUrl()))
+                    .put("minzoom", archive.minZoom()).put("maxzoom", archive.maxZoom());
+            }
             if (archive.vector()) {
                 for (String geometry : new String[]{"Polygon", "LineString", "Point"}) {
                     for (int index = 0; index < archive.layers().length(); index++) {
                         String sourceLayer = archive.layers().getJSONObject(index).getString("id");
                         MapLayers.Vector group = vectorGroup(sourceLayer);
+                        boolean labelsOnly = streetNameLayer(sourceLayer);
+                        if (labelsOnly && (!settings.vector(MapLayers.Vector.STREET_NAMES) || "Polygon".equals(geometry))
+                            || !labelsOnly && !matchesGeometry(group, geometry)) {
+                            continue;
+                        }
                         JSONObject feature = vectorLayer(geometry, sourceLayer, index, group);
-                        if ("LineString".equals(geometry) && group == MapLayers.Vector.ROADS) {
-                            JSONArray trail = new JSONArray().put("in").put("class").put("path").put("track")
-                                .put("footway").put("cycleway").put("bridleway").put("steps").put("trail");
+                        if (labelsOnly) {
+                            feature.put("minzoom", 12);
+                            feature.getJSONObject("paint").put("LineString".equals(geometry) ? "line-opacity" : "circle-opacity", 0);
+                        } else if ("LineString".equals(geometry) && group == MapLayers.Vector.ROADS) {
+                            JSONArray trail = new JSONArray().put("match").put(roadClass())
+                                .put(new JSONArray().put("path").put("track").put("footway").put("cycleway")
+                                    .put("bridleway").put("steps").put("trail")).put(true).put(false);
                             JSONObject paths = vectorLayer(geometry, sourceLayer, index, MapLayers.Vector.TRAILS)
                                 .put("id", "offline-trail-" + index)
                                 .put("filter", new JSONArray().put("all").put(feature.getJSONArray("filter")).put(trail));
-                            JSONArray roads = new JSONArray().put("!in");
-                            for (int i = 1; i < trail.length(); i++) {
-                                roads.put(trail.get(i));
-                            }
+                            JSONArray roads = new JSONArray().put("!").put(trail);
                             feature.put("filter", new JSONArray().put("all").put(feature.getJSONArray("filter")).put(roads));
                             if (settings.vector(MapLayers.Vector.TRAILS)) {
                                 layers.put(paths);
                             }
                         }
                         // The line can supply labels at street zoom when its paint is hidden.
-                        if (settings.vector(group) || "LineString".equals(geometry) && group == MapLayers.Vector.ROADS
+                        if (labelsOnly || settings.vector(group) || "LineString".equals(geometry) && group == MapLayers.Vector.ROADS
                             && settings.vector(MapLayers.Vector.STREET_NAMES)) {
-                            if (!settings.vector(group)) {
+                            if (!labelsOnly && !settings.vector(group)) {
                                 feature.getJSONObject("paint").put("line-opacity", 0);
                             }
                             layers.put(feature);
@@ -72,22 +82,42 @@ final class MapStyle {
             .put("type", "FeatureCollection").put("features", new JSONArray())));
         layers.put(layer("offline-labels", "symbol", "offline-labels").put("layout", new JSONObject()
             .put("icon-image", new JSONArray().put("get").put("image")).put("icon-padding", 4)));
-        trackLayer(sources, layers, "saved-tracks", "#68C4ED", 3);
-        trackLayer(sources, layers, "live-track", "#50E3A4", 4);
+        trackLayer(sources, layers, "saved-tracks", "#497DFF", 3);
+        trackLayer(sources, layers, "live-track", "#00E4F1", 4);
         overlay(sources, layers, "guidance-route", "line", new JSONObject().put("line-color", "#F5C661").put("line-width", 5));
         overlay(sources, layers, "guidance-line", "line", new JSONObject().put("line-color", "#F5C661")
             .put("line-width", 3).put("line-dasharray", new JSONArray().put(2).put(2)));
         overlay(sources, layers, "waypoints", "circle", pointPaint("#CEF57A", 7));
         overlay(sources, layers, "places", "circle", pointPaint("#FF97BF", 8));
-        overlay(sources, layers, "parking", "circle", pointPaint("#BD9CFF", 9));
-        overlay(sources, layers, "parking-history", "circle", pointPaint("#8972B2", 6));
+        overlay(sources, layers, "parking", "circle", pointPaint("#9FEA43", 9));
+        overlay(sources, layers, "parking-history", "circle", pointPaint("#FF766A", 6));
         overlay(sources, layers, "last-gps", "circle", pointPaint("#B2BFC6", 6));
-        overlay(sources, layers, "live-gps", "circle", pointPaint("#59F1C4", 8));
+        overlay(sources, layers, "live-gps", "circle", pointPaint("#F54A4E", 8));
         overlay(sources, layers, "playhead", "circle", pointPaint("#FFB66C", 8));
         overlay(sources, layers, "guidance-target", "circle", pointPaint("#F5C661", 9));
         overlay(sources, layers, "guidance-fix", "circle", pointPaint("#5BD8FF", 7));
         return new Style.Builder().fromJson(new JSONObject().put("version", 8).put("sources", sources)
             .put("layers", layers).toString());
+    }
+
+    static boolean streetNameLayer(String sourceLayer) {
+        String name = sourceLayer.toLowerCase(Locale.ROOT);
+        return name.equals("transportation_name") || name.equals("road_label") || name.equals("street_name");
+    }
+
+    private static boolean matchesGeometry(MapLayers.Vector group, String geometry) {
+        return switch (group) {
+            case WATER -> !"Point".equals(geometry);
+            case LAND, BUILDINGS -> "Polygon".equals(geometry);
+            case BOUNDARIES, ROADS, TRAILS -> "LineString".equals(geometry);
+            case PLACES, POI -> "Point".equals(geometry);
+            case STREET_NAMES -> false;
+        };
+    }
+
+    private static JSONArray roadClass() {
+        return new JSONArray().put("coalesce").put(new JSONArray().put("get").put("class"))
+            .put(new JSONArray().put("get").put("highway")).put("");
     }
 
     static MapLayers.Vector vectorGroup(String sourceLayer) {
@@ -96,7 +126,9 @@ final class MapStyle {
         if (name.contains("building")) return MapLayers.Vector.BUILDINGS;
         if (name.contains("boundary") || name.contains("admin")) return MapLayers.Vector.BOUNDARIES;
         if (name.contains("trail") || name.contains("path")) return MapLayers.Vector.TRAILS;
-        if (name.contains("road") || name.contains("transport") || name.contains("rail")) return MapLayers.Vector.ROADS;
+        if (name.contains("road") || name.contains("transport") || name.contains("rail") || name.contains("street")) {
+            return MapLayers.Vector.ROADS;
+        }
         if (name.contains("place") || name.contains("settlement") || name.contains("city")) return MapLayers.Vector.PLACES;
         if (name.contains("poi") || name.contains("interest") || name.contains("peak")) return MapLayers.Vector.POI;
         return MapLayers.Vector.LAND;
@@ -104,32 +136,42 @@ final class MapStyle {
 
     private static JSONObject vectorLayer(String geometry, String sourceLayer, int index, MapLayers.Vector group) throws JSONException {
         boolean water = group == MapLayers.Vector.WATER;
-        boolean park = group == MapLayers.Vector.LAND;
         String type;
         JSONObject paint = new JSONObject();
         switch (geometry) {
             case "Polygon" -> {
                 type = "fill";
-                paint.put("fill-color", water ? "#244E68" : park ? "#294539" : "#445352");
-                paint.put("fill-opacity", water ? 1 : 0.78);
+                paint.put("fill-color", water ? "#91BEDE"
+                    : group == MapLayers.Vector.BUILDINGS ? "#C1B3A6" : "#BED7AB");
             }
             case "LineString" -> {
                 type = "line";
-                paint.put("line-color", water ? "#528AA5" : group == MapLayers.Vector.ROADS ? "#E5D2A6"
-                    : group == MapLayers.Vector.TRAILS ? "#AAD58A" : "#90A7A0");
-                paint.put("line-width", 1.4);
+                String name = sourceLayer.toLowerCase(Locale.ROOT);
+                Object color = switch (group) {
+                    case WATER -> "#73A5CF";
+                    case TRAILS -> "#9D6439";
+                    case BOUNDARIES -> "#9B96A4";
+                    case ROADS -> name.contains("rail") ? "#8D8684" : new JSONArray().put("match").put(roadClass())
+                        .put(new JSONArray().put("motorway").put("trunk").put("primary")).put("#EEBA74")
+                        .put(new JSONArray().put("rail").put("transit").put("railway")).put("#8D8684").put("#FEFCF0");
+                    default -> "#7E8E78";
+                };
+                paint.put("line-color", color);
+                paint.put("line-width", new JSONArray().put("interpolate").put(new JSONArray().put("linear"))
+                    .put(new JSONArray().put("zoom")).put(7).put(0.7).put(12).put(1.5)
+                    .put(17).put(group == MapLayers.Vector.ROADS ? 5 : 2.6));
                 if (group == MapLayers.Vector.TRAILS || group == MapLayers.Vector.BOUNDARIES) {
                     paint.put("line-dasharray", new JSONArray().put(3).put(2));
                 }
             }
             default -> {
                 type = "circle";
-                paint.put("circle-color", "#C3B9A2").put("circle-radius", 2);
+                paint.put("circle-color", "#5B5182").put("circle-radius", 2);
             }
         }
         return layer("offline-" + geometry + "-" + index, type, "offline")
             .put("source-layer", sourceLayer)
-            .put("filter", new JSONArray().put("==").put("$type").put(geometry))
+            .put("filter", new JSONArray().put("==").put(new JSONArray().put("geometry-type")).put(geometry))
             .put("paint", paint);
     }
 
