@@ -18,7 +18,6 @@ import android.text.Html;
 import android.view.View;
 import android.view.Gravity;
 import android.widget.Button;
-import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
@@ -54,6 +53,9 @@ import java.util.stream.Collectors;
 import static app.cortex.android.maps.MapLayers.Layer.*;
 
 public final class MapsActivity extends Activity {
+    static final String START_TRACK = "app.cortex.android.maps.START_TRACK";
+    static final String TRACK_HISTORY = "app.cortex.android.maps.TRACK_HISTORY";
+    private static final String SHOW_POSITION = "app.cortex.android.maps.SHOW_POSITION";
     private static final int PICK_ARCHIVE = 1;
     private static final int LOCATION_PERMISSION = 2;
     private static final int NOTIFICATION_PERMISSION = 3;
@@ -152,9 +154,20 @@ public final class MapsActivity extends Activity {
     private Bundle pendingRouteResult;
     private CalculatedPreview calculatedPreview;
     private android.net.Uri pendingArchive;
+    private String entryAction;
+
+    static void returnToMap(Activity source, Intent position) {
+        if (source.getCallingActivity() != null) {
+            source.setResult(RESULT_OK, position);
+        } else {
+            source.startActivity(position.setClass(source, MapsActivity.class).setAction(SHOW_POSITION));
+        }
+        source.finish();
+    }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        entryAction = state == null ? getIntent().getAction() : state.getString("entry_action");
         TextView progress = label("Opening Maps & GPS…", 16);
         progress.setGravity(android.view.Gravity.CENTER);
         setContentView(progress);
@@ -311,6 +324,7 @@ public final class MapsActivity extends Activity {
             guidance.resume();
             watchLocation();
             updateView();
+            runEntryAction();
         }
         refreshSavedLayer();
         readArchive(pendingArchive);
@@ -562,18 +576,22 @@ public final class MapsActivity extends Activity {
                 showCalculatedRoute(data.getExtras());
             }
         } else if ((request == CAR_FINDER || request == COLLECTIONS) && result == RESULT_OK && data != null) {
-            if (data.hasExtra(CollectionsActivity.MAP_GROUP)) {
-                waypointGroup = data.getLongExtra(CollectionsActivity.MAP_GROUP, 0);
-            }
-            if (data.hasExtra(CollectionsActivity.LATITUDE) && data.hasExtra(CollectionsActivity.LONGITUDE)) {
-                pendingFocus = new LatLng(data.getDoubleExtra(CollectionsActivity.LATITUDE, 0),
-                    data.getDoubleExtra(CollectionsActivity.LONGITUDE, 0));
-                focusPendingLocation();
-                if (data.hasExtra(CollectionsActivity.GUIDE_PLACE) && guidance != null) {
-                    startGuidance(data.getStringExtra(CollectionsActivity.GUIDE_PLACE),
-                        new GuidanceGeometry.Position(data.getDoubleExtra(CollectionsActivity.LATITUDE, 0),
-                            data.getDoubleExtra(CollectionsActivity.LONGITUDE, 0)), 0, false, null, true);
-                }
+            showCollectionPosition(data);
+        }
+    }
+
+    private void showCollectionPosition(Intent data) {
+        if (data.hasExtra(CollectionsActivity.MAP_GROUP)) {
+            waypointGroup = data.getLongExtra(CollectionsActivity.MAP_GROUP, 0);
+        }
+        if (data.hasExtra(CollectionsActivity.LATITUDE) && data.hasExtra(CollectionsActivity.LONGITUDE)) {
+            double latitude = data.getDoubleExtra(CollectionsActivity.LATITUDE, 0);
+            double longitude = data.getDoubleExtra(CollectionsActivity.LONGITUDE, 0);
+            pendingFocus = new LatLng(latitude, longitude);
+            focusPendingLocation();
+            if (data.hasExtra(CollectionsActivity.GUIDE_PLACE) && guidance != null) {
+                startGuidance(data.getStringExtra(CollectionsActivity.GUIDE_PLACE),
+                    new GuidanceGeometry.Position(latitude, longitude), 0, false, null, true);
             }
         }
     }
@@ -765,35 +783,15 @@ public final class MapsActivity extends Activity {
     }
 
     private void nameWaypoint(LatLng position) {
-        EditText name = new EditText(this);
-        name.setSingleLine(true);
-        name.setHint("Waypoint name");
-        name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(120)});
-        LinearLayout fields = new LinearLayout(this);
-        fields.setOrientation(LinearLayout.VERTICAL);
-        fields.setPadding(dp(18), 0, dp(18), 0);
-        fields.addView(name);
-        fields.addView(CollectionsActivity.label(this, "Waypoint group", 14));
-        List<MapStore.Group> groups = store.groups();
-        var picker = CollectionsActivity.groupPicker(this, groups, waypointGroup == 0 ? MapStore.DEFAULT_GROUP : waypointGroup);
-        fields.addView(picker);
-        new AlertDialog.Builder(this).setTitle("Save waypoint").setView(fields).setNegativeButton("Cancel", null)
-            .setPositiveButton("Save", (dialog, which) -> {
-                String value = name.getText().toString().trim();
-                long group = groups.get(picker.getSelectedItemPosition()).id();
-                try {
-                    store.saveWaypoint(new MapStore.Waypoint(0, group, value.isEmpty() ? "Waypoint" : value,
-                        position.getLatitude(), position.getLongitude(), System.currentTimeMillis(), null, ""));
-                    if (waypointGroup != 0) {
-                        waypointGroup = group;
-                    }
-                    if (map != null) {
-                        map.getStyle(this::displayCollections);
-                    }
-                } catch (SQLiteException error) {
-                    message("Cortex could not save this waypoint.");
+        CollectionsActivity.saveWaypointDialog(this, store, position.getLatitude(), position.getLongitude(),
+            System.currentTimeMillis(), null, waypointGroup, group -> {
+                if (waypointGroup != 0) {
+                    waypointGroup = group;
                 }
-            }).show();
+                if (map != null) {
+                    map.getStyle(this::displayCollections);
+                }
+            });
     }
 
     private void saveMapPin(LatLng position) {
@@ -806,16 +804,7 @@ public final class MapsActivity extends Activity {
                 if (item == 0) {
                     nameWaypoint(position);
                 } else if (item == 1) {
-                    Intent place = new Intent(this, CollectionsActivity.class)
-                        .putExtra(CollectionsActivity.SAVED_PLACES, true).putExtra(CollectionsActivity.ADD_PLACE, true)
-                        .putExtra(CollectionsActivity.LATITUDE, position.getLatitude())
-                        .putExtra(CollectionsActivity.LONGITUDE, position.getLongitude());
-                    if (fix != null) {
-                        place.putExtra(CollectionsActivity.GPS_ACCURACY, fix.getAccuracy());
-                        if (fix.hasAltitude()) {
-                            place.putExtra(CollectionsActivity.GPS_ALTITUDE, fix.getAltitude());
-                        }
-                    }
+                    Intent place = CollectionsActivity.newPlace(this, position.getLatitude(), position.getLongitude(), fix);
                     startActivityForResult(place, COLLECTIONS);
                 } else {
                     store.saveParking(new MapStore.Parking(position.getLatitude(), position.getLongitude(),
@@ -937,6 +926,22 @@ public final class MapsActivity extends Activity {
             TrackRecorder.stop(this);
             return;
         }
+        requestRecording();
+    }
+
+    private void runEntryAction() {
+        String action = entryAction;
+        entryAction = null;
+        if (START_TRACK.equals(action) && TrackRecorder.activeTrack() == 0) {
+            requestRecording();
+        } else if (TRACK_HISTORY.equals(action)) {
+            showTracks();
+        } else if (SHOW_POSITION.equals(action)) {
+            showCollectionPosition(getIntent());
+        }
+    }
+
+    private void requestRecording() {
         if (!TrackRecorder.hasPreciseLocation(this)) {
             requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION},
                 LOCATION_PERMISSION);
@@ -1733,6 +1738,7 @@ public final class MapsActivity extends Activity {
             watchLocation();
             scheduleVectorLabels();
             updateView();
+            runEntryAction();
         }
     }
 
@@ -1779,6 +1785,7 @@ public final class MapsActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
+        state.putString("entry_action", entryAction);
         Bundle mapState = new Bundle();
         if (view != null) {
             view.onSaveInstanceState(mapState);

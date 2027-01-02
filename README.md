@@ -20,6 +20,10 @@ Cortex is a personal Android workspace for Maps & GPS, Gateway, Automation, and 
 - In **Data sources**, set full, platform-trusted HTTPS URLs for **Callisto search**, **Callisto routing**, or **Valhalla routing**. For example, Conflux can expose a Callisto JSON endpoint or proxy native Valhalla route responses. **Search remote** sends the entered query when tapped. On **Plan route**, choose **Callisto JSON** or **Valhalla** and tap **Send GPS and calculate** to send the origin, destination, and routing preferences. The route can be followed locally after download. Endpoint configuration uses HTTPS without app-level credentials. [Callisto provider contracts](https://github.com/fredsm/LILYGO-T-WATCH-ULTRA-X-CALLISTO/blob/main/docs/map-providers.md)
 - Cortex stores its own files under the private `Cortex/` root. `Maps/Archives` holds imported maps, `Maps/Data` holds the database, `Maps/Tracks` holds completed native TRK parts, and `Updates` holds APK downloads. Use the Android document picker to exchange private track data. Opening Maps after upgrading from 0.1.6 migrates the existing map, waypoints, and track fixes.
 
+## Actions
+
+Open **Actions → Choose actions** to select which shortcuts appear on the Actions screen. Cortex remembers your choices. Start and stop the Track Logger, open Track History, save or find your car, create a grouped waypoint, or save your current GPS position as a Saved Place. The location shortcuts wait for a fresh fix and use the same GPS tools and data as **Maps & GPS**.
+
 ## Build
 
 Use JDK 17 and Android SDK Platform 35 with Build Tools 35.0.0. Set `ANDROID_HOME` to the SDK directory or configure `sdk.dir` in an untracked `local.properties` file.

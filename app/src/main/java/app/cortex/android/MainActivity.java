@@ -157,6 +157,7 @@ public final class MainActivity extends Activity {
             case POWER -> showPowerProfiles();
             case ADD_ONS -> showAddOns();
             case UPDATES -> showUpdates();
+            case "actions" -> showActions();
             default -> {
                 FeatureCatalog.Feature feature = catalog.find(screen).orElse(null);
                 if (feature == null) {
@@ -241,6 +242,48 @@ public final class MainActivity extends Activity {
         append(card, label(feature.description(), 13, MUTED, "sans-serif"), 3);
         makeButton(card, feature.title(), SURFACE, BORDER, 19, () -> open(feature.id()));
         return card;
+    }
+
+    private void showActions() {
+        pageHeader("Actions");
+        add(actionRow(GlyphView.Glyph.SETTINGS, ACCENT, "Choose actions",
+            null, ACCENT_SURFACE, this::chooseActions), 16);
+        var selected = ActionRegistry.selected(this);
+        boolean hasActions = false;
+        for (ActionRegistry.Action action : ActionRegistry.all()) {
+            if (selected.contains(action.id())) {
+                add(actionRow(action.glyph(), 0xFFB7D6FF, action.title(), action.detail(), SURFACE,
+                    () -> action.run().accept(this)), 10);
+                hasActions = true;
+            }
+        }
+        if (!hasActions) {
+            add(label("Choose actions to add shortcuts here.", 15, MUTED, "sans-serif"), 16);
+        }
+    }
+
+    private void chooseActions() {
+        var actions = ActionRegistry.all();
+        var selected = new java.util.HashSet<>(ActionRegistry.selected(this));
+        String[] names = new String[actions.size()];
+        boolean[] checked = new boolean[actions.size()];
+        for (int index = 0; index < actions.size(); index++) {
+            names[index] = actions.get(index).title();
+            checked[index] = selected.contains(actions.get(index).id());
+        }
+        new android.app.AlertDialog.Builder(this).setTitle("Choose actions")
+            .setMultiChoiceItems(names, checked, (dialog, index, enabled) -> {
+                String id = actions.get(index).id();
+                if (enabled) {
+                    selected.add(id);
+                } else {
+                    selected.remove(id);
+                }
+            }).setNeutralButton("Cancel", null)
+            .setPositiveButton("Apply", (dialog, button) -> {
+                ActionRegistry.save(this, selected);
+                render();
+            }).show();
     }
 
     private void showFeature(FeatureCatalog.Feature feature) {

@@ -33,11 +33,12 @@ import java.util.concurrent.TimeUnit;
 
 public final class GpsToolsActivity extends Activity implements LocationListener {
     static final String CAR_MODE = "car_mode";
+    static final String SHORTCUT = "gps_shortcut";
     private static final int LOCATION_PERMISSION = 1;
     private static final long FRESH_FIX_MILLIS = 10_000;
     private static final String[] COMPASS = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
 
-    private enum Session { IDLE, LIVE, SAVE, FIND }
+    enum Session { IDLE, LIVE, SAVE, FIND, WAYPOINT, PLACE }
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable timer = this::tick;
@@ -63,6 +64,8 @@ public final class GpsToolsActivity extends Activity implements LocationListener
     private boolean listening;
     private boolean resumed;
     private Session session;
+    private Session shortcut;
+    private boolean runShortcut;
     private long requestStarted;
     private Location fix;
     private MapStore.Parking parking;
@@ -78,11 +81,22 @@ public final class GpsToolsActivity extends Activity implements LocationListener
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         manager = getSystemService(LocationManager.class);
-        store = MapStore.get(this);
-        car = getIntent().getBooleanExtra(CAR_MODE, false);
+        shortcut = Session.valueOf(getIntent().getStringExtra(SHORTCUT) == null
+            ? Session.IDLE.name() : getIntent().getStringExtra(SHORTCUT));
+        runShortcut = state == null && shortcut != Session.IDLE;
+        car = getIntent().getBooleanExtra(CAR_MODE, false) || shortcut == Session.SAVE || shortcut == Session.FIND;
         session = state == null ? (car ? Session.IDLE : Session.LIVE)
             : Session.valueOf(state.getString("session", Session.IDLE.name()));
-        parking = car ? store.parking() : null;
+        try {
+            app.cortex.android.CortexStorage.ensureDirectory(
+                new java.io.File(app.cortex.android.CortexStorage.maps(this), "Data"));
+            store = MapStore.get(this);
+            parking = car ? store.parking() : null;
+        } catch (java.io.IOException | android.database.sqlite.SQLiteException failure) {
+            Toast.makeText(this, "Cortex could not open GPS storage.", Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -100,13 +114,18 @@ public final class GpsToolsActivity extends Activity implements LocationListener
         back.setText("Back");
         back.setOnClickListener(v -> finish());
         heading.addView(back);
-        TextView title = text(car ? "Car Finder" : "Live GPS", 24);
+        String headingText = switch (shortcut) {
+            case WAYPOINT -> "Save waypoint";
+            case PLACE -> "Save current location";
+            default -> car ? "Car Finder" : "Live GPS";
+        };
+        TextView title = text(headingText, 24);
         heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         details = text("", 17);
         details.setPadding(dp(6), dp(20), dp(6), dp(20));
         content.addView(details);
         LinearLayout actions = row(content);
-        start = button(actions, car ? "Save parking" : "Start GPS", () -> begin(car ? Session.SAVE : Session.LIVE));
+        start = button(actions, "Start GPS", () -> begin(car ? Session.SAVE : isCapture(shortcut) ? shortcut : Session.LIVE));
         find = button(actions, "Find car", () -> begin(Session.FIND));
         stop = button(actions, "Stop GPS", () -> {
             session = Session.IDLE;
@@ -139,6 +158,10 @@ public final class GpsToolsActivity extends Activity implements LocationListener
             startListening();
         }
         refresh();
+    }
+
+    private static boolean isCapture(Session value) {
+        return value == Session.WAYPOINT || value == Session.PLACE;
     }
 
     @SuppressLint("MissingPermission")
@@ -185,6 +208,23 @@ public final class GpsToolsActivity extends Activity implements LocationListener
             return;
         }
         fix = location;
+        if (isCapture(session) && freshFix() && fix.hasAccuracy() && fix.getAccuracy() <= 50) {
+            Location captured = fix;
+            Session operation = session;
+            session = Session.IDLE;
+            stopListening();
+            if (operation == Session.WAYPOINT) {
+                CollectionsActivity.saveWaypointDialog(this, store, captured.getLatitude(), captured.getLongitude(),
+                    captured.getTime(), captured.hasAltitude() ? captured.getAltitude() : null, MapStore.DEFAULT_GROUP,
+                    group -> {
+                        Toast.makeText(this, "Waypoint saved.", Toast.LENGTH_SHORT).show();
+                        finish();
+                    });
+            } else {
+                startActivity(CollectionsActivity.newPlace(this, captured.getLatitude(), captured.getLongitude(), captured));
+                finish();
+            }
+        }
         if (session == Session.SAVE && freshFix() && fix.hasAccuracy()) {
             MapStore.Parking next = new MapStore.Parking(fix.getLatitude(), fix.getLongitude(), fix.getTime(), fix.getAccuracy());
             try {
@@ -229,14 +269,21 @@ public final class GpsToolsActivity extends Activity implements LocationListener
     private void refresh() {
         boolean canStart = !listening || !manager.isProviderEnabled(LocationManager.GPS_PROVIDER);
         start.setEnabled(car ? session != Session.SAVE || canStart : canStart);
-        start.setText(car ? parking == null ? "Save parking" : "Update parking" : "Start GPS");
+        updateText(start, car ? parking == null ? "Save parking" : "Update parking"
+            : isCapture(shortcut) ? "Get GPS fix" : "Start GPS");
         find.setVisibility(car && parking != null ? Button.VISIBLE : Button.GONE);
         find.setEnabled(session != Session.FIND || canStart);
         stop.setVisibility(session == Session.IDLE ? Button.GONE : Button.VISIBLE);
-        stop.setText(session == Session.SAVE ? "Cancel" : "Stop GPS");
+        updateText(stop, session == Session.SAVE || isCapture(session) ? "Cancel" : "Stop GPS");
         map.setVisibility(car && parking != null ? Button.VISIBLE : Button.GONE);
         clear.setVisibility(car && parking != null ? Button.VISIBLE : Button.GONE);
-        details.setText(car ? parkingDetails() : gpsDetails());
+        updateText(details, car ? parkingDetails() : gpsDetails());
+    }
+
+    private static void updateText(TextView view, String value) {
+        if (!android.text.TextUtils.equals(view.getText(), value)) {
+            view.setText(value);
+        }
     }
 
     private String gpsDetails() {
@@ -312,9 +359,8 @@ public final class GpsToolsActivity extends Activity implements LocationListener
 
     private void showParkingOnMap(MapStore.Parking position) {
         if (position != null) {
-            setResult(RESULT_OK, new Intent().putExtra(CollectionsActivity.LATITUDE, position.latitude())
+            MapsActivity.returnToMap(this, new Intent().putExtra(CollectionsActivity.LATITUDE, position.latitude())
                 .putExtra(CollectionsActivity.LONGITUDE, position.longitude()));
-            finish();
         }
     }
 
@@ -407,8 +453,20 @@ public final class GpsToolsActivity extends Activity implements LocationListener
 
     @Override protected void onResume() {
         super.onResume();
+        if (isFinishing()) {
+            return;
+        }
         resumed = true;
-        startListening();
+        if (runShortcut) {
+            runShortcut = false;
+            if (shortcut == Session.FIND && parking == null) {
+                Toast.makeText(this, "Save a parking location first.", Toast.LENGTH_SHORT).show();
+            } else {
+                begin(shortcut);
+            }
+        } else {
+            startListening();
+        }
         tick();
     }
 

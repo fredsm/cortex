@@ -47,6 +47,49 @@ public final class CollectionsActivity extends Activity {
     private long currentGroup;
     private boolean placesMode;
 
+    static Intent newPlace(Activity activity, double latitude, double longitude, android.location.Location fix) {
+        Intent place = new Intent(activity, CollectionsActivity.class).putExtra(SAVED_PLACES, true)
+            .putExtra(ADD_PLACE, true).putExtra(LATITUDE, latitude).putExtra(LONGITUDE, longitude);
+        if (fix != null) {
+            if (fix.hasAccuracy()) {
+                place.putExtra(GPS_ACCURACY, fix.getAccuracy());
+            }
+            if (fix.hasAltitude()) {
+                place.putExtra(GPS_ALTITUDE, fix.getAltitude());
+            }
+        }
+        return place;
+    }
+
+    static AlertDialog saveWaypointDialog(Activity activity, MapStore store, double latitude, double longitude,
+                                         long time, Double altitude, long selectedGroup, java.util.function.LongConsumer onSaved) {
+        EditText name = new EditText(activity);
+        name.setSingleLine(true);
+        name.setHint("Waypoint name");
+        name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(NAME_LENGTH)});
+        LinearLayout fields = new LinearLayout(activity);
+        fields.setOrientation(LinearLayout.VERTICAL);
+        fields.setPadding(dp(activity, 18), 0, dp(activity, 18), 0);
+        fields.addView(name);
+        fields.addView(label(activity, "Waypoint group", 14));
+        List<MapStore.Group> groups = store.groups();
+        var picker = groupPicker(activity, groups, selectedGroup == 0 ? MapStore.DEFAULT_GROUP : selectedGroup);
+        fields.addView(picker);
+        return new AlertDialog.Builder(activity).setTitle("Save waypoint").setView(fields)
+            .setNegativeButton("Cancel", null).setPositiveButton("Save", (dialog, which) -> {
+                String value = value(name);
+                long group = groups.get(picker.getSelectedItemPosition()).id();
+                try {
+                    store.saveWaypoint(new MapStore.Waypoint(0, group, value.isEmpty() ? "Waypoint" : value,
+                        latitude, longitude, time, altitude, ""));
+                    onSaved.accept(group);
+                } catch (SQLiteException error) {
+                    android.widget.Toast.makeText(activity, "Cortex could not save this waypoint.",
+                        android.widget.Toast.LENGTH_LONG).show();
+                }
+            }).show();
+    }
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         store = MapStore.get(this);
@@ -208,11 +251,9 @@ public final class CollectionsActivity extends Activity {
         new AlertDialog.Builder(this).setTitle(place.name()).setMessage(details)
             .setPositiveButton("Show on map", (dialog, action) -> showOnMap(place.latitude(), place.longitude(), null))
             .setNeutralButton("Edit", (dialog, action) -> editPlace(place))
-            .setNegativeButton("Guide", (dialog, action) -> {
-                setResult(RESULT_OK, new Intent().putExtra(LATITUDE, place.latitude()).putExtra(LONGITUDE, place.longitude())
-                    .putExtra(GUIDE_PLACE, place.name()));
-                finish();
-            }).show();
+            .setNegativeButton("Guide", (dialog, action) -> MapsActivity.returnToMap(this,
+                new Intent().putExtra(LATITUDE, place.latitude()).putExtra(LONGITUDE, place.longitude())
+                    .putExtra(GUIDE_PLACE, place.name()))).show();
     }
 
     private void editPlace(MapStore.Place place) {
@@ -266,8 +307,7 @@ public final class CollectionsActivity extends Activity {
         if (group != null) {
             result.putExtra(MAP_GROUP, group);
         }
-        setResult(RESULT_OK, result);
-        finish();
+        MapsActivity.returnToMap(this, result);
     }
 
     private void confirm(String title, String text, Runnable action) {

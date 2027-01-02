@@ -19,6 +19,7 @@ final class FeatureCatalog {
             new Tool("Saved places & waypoints", "Mark locations on the map"),
             new Tool("Find my car", "Save a parking position and find it again")
         )),
+        new Feature("actions", "Actions", "Open your chosen shortcuts", GlyphView.Glyph.BOLT, 0xFFCEF57A, List.of()),
         new Feature("gateway", "Gateway", "Receive and route data", GlyphView.Glyph.GATEWAY, 0xFFFBCDB1, immutableList(
             new Tool("Inputs", "Manage file and network sources"),
             new Tool("Parsers & routes", "Transform incoming data and choose where it goes"),
