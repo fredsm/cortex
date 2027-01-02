@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.database.sqlite.SQLiteException;
 import android.location.LocationManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -19,6 +20,7 @@ import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.text.format.Formatter;
 
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -32,6 +34,9 @@ import org.maplibre.android.maps.MapLibreMap;
 import org.maplibre.android.maps.MapView;
 import org.maplibre.android.maps.Style;
 
+import app.cortex.android.CortexStorage;
+
+import java.io.File;
 import java.io.IOException;
 import java.text.DateFormat;
 import java.util.Collections;
@@ -45,6 +50,7 @@ public final class MapsActivity extends Activity {
     private static final int PICK_ARCHIVE = 1;
     private static final int LOCATION_PERMISSION = 2;
     private static final int NOTIFICATION_PERMISSION = 3;
+    private static final int CAR_FINDER = 4;
     private static final int PLAYBACK_SPEED = 10;
     private static final int SEEK_STEPS = 1_000;
     private static final ExecutorService ARCHIVE_IO = Executors.newSingleThreadExecutor();
@@ -56,6 +62,7 @@ public final class MapsActivity extends Activity {
     private MapLibreMap map;
     private OfflineMap archive;
     private Button importButton;
+    private Button libraryButton;
     private Button recordButton;
     private Button playButton;
     private TextView mapStatus;
@@ -72,11 +79,41 @@ public final class MapsActivity extends Activity {
     private long playbackOffset;
     private long playbackStarted = -1;
     private int playheadIndex;
+    private boolean started;
+    private boolean resumed;
+    private LatLng pendingParking;
+    private android.net.Uri pendingArchive;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        TextView progress = label("Opening Maps & GPS…", 16);
+        progress.setGravity(android.view.Gravity.CENTER);
+        setContentView(progress);
+        var context = getApplicationContext();
+        ARCHIVE_IO.execute(() -> {
+            try {
+                CortexStorage.ensureDirectory(new File(CortexStorage.maps(context), "Data"));
+                MapStore ready = MapStore.get(context);
+                ready.getWritableDatabase();
+                handler.post(() -> {
+                    if (!isDestroyed()) {
+                        store = ready;
+                        buildScreen(state);
+                    }
+                });
+            } catch (IOException | SQLiteException failure) {
+                handler.post(() -> {
+                    if (!isDestroyed()) {
+                        progress.setText("Cortex could not open map data. Tap to retry.");
+                        progress.setOnClickListener(view -> recreate());
+                    }
+                });
+            }
+        });
+    }
+
+    private void buildScreen(Bundle state) {
         MapLibre.getInstance(this);
-        store = MapStore.get(this);
         selectedTrack = state == null ? 0 : state.getLong("selected_track");
         centered = state != null && state.getBoolean("map_centered");
 
@@ -128,6 +165,11 @@ public final class MapsActivity extends Activity {
         button(tools, "Waypoints", this::showWaypoints);
         recordButton = button(tools, "Record GPS", this::toggleRecording);
         button(tools, "Tracks", this::showTracks);
+        LinearLayout gpsTools = row(content);
+        libraryButton = button(gpsTools, "Map library", this::showLibrary);
+        button(gpsTools, "Live GPS", () -> startActivity(new Intent(this, GpsToolsActivity.class)));
+        button(gpsTools, "Car Finder", () -> startActivityForResult(
+            new Intent(this, GpsToolsActivity.class).putExtra(GpsToolsActivity.CAR_MODE, true), CAR_FINDER));
         trackStatus = label("Long-press the map to save a waypoint.", 13);
         content.addView(trackStatus);
 
@@ -151,7 +193,15 @@ public final class MapsActivity extends Activity {
         playback.addView(timeline, new LinearLayout.LayoutParams(0, -2, 1));
         setContentView(content);
         refreshPlaybackControls();
-        readArchive(null);
+        if (started) {
+            startMapView();
+        }
+        if (resumed) {
+            view.onResume();
+            updateView();
+        }
+        readArchive(pendingArchive);
+        pendingArchive = null;
     }
 
     private void chooseArchive() {
@@ -166,35 +216,53 @@ public final class MapsActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == PICK_ARCHIVE && result == RESULT_OK && data != null && data.getData() != null) {
-            readArchive(data.getData());
+            if (view == null) {
+                pendingArchive = data.getData();
+            } else {
+                readArchive(data.getData());
+            }
+        } else if (request == CAR_FINDER && result == RESULT_OK && data != null) {
+            pendingParking = new LatLng(data.getDoubleExtra("latitude", 0), data.getDoubleExtra("longitude", 0));
+            focusParking();
         }
     }
 
     private void readArchive(android.net.Uri uri) {
+        updateArchive(() -> uri == null ? OfflineMap.load(getApplicationContext())
+            : OfflineMap.importArchive(getApplicationContext(), uri), uri != null, uri != null ? "Importing offline map…" : null);
+    }
+
+    @FunctionalInterface private interface ArchiveAction {
+        OfflineMap run() throws IOException, JSONException;
+    }
+
+    private void updateArchive(ArchiveAction action, boolean focusArchive, String progress) {
         importing = true;
         importButton.setEnabled(false);
-        if (uri != null) {
-            mapStatus.setText("Importing offline map…");
+        libraryButton.setEnabled(false);
+        if (progress != null) {
+            mapStatus.setText(progress);
         }
-        var context = getApplicationContext();
         ARCHIVE_IO.execute(() -> {
             try {
-                OfflineMap loaded = uri == null ? OfflineMap.load(context) : OfflineMap.importArchive(context, uri);
+                OfflineMap loaded = action.run();
                 handler.post(() -> {
                     if (isDestroyed()) {
                         return;
                     }
                     importing = false;
                     importButton.setEnabled(true);
+                    libraryButton.setEnabled(true);
                     archive = loaded;
-                    loadStyle(uri != null || !centered);
+                    loadStyle(focusArchive || !centered);
                 });
             } catch (IOException | JSONException | SecurityException failure) {
                 handler.post(() -> {
                     if (!isDestroyed()) {
                         importing = false;
                         importButton.setEnabled(true);
-                        mapStatus.setText(uri == null ? "Import a PMTiles map to restore offline coverage." : mapStatusText());
+                        libraryButton.setEnabled(true);
+                        mapStatus.setText(mapStatusText());
                         message(failure instanceof IOException && failure.getMessage() != null
                             ? failure.getMessage() : "Cortex could not read the PMTiles archive.");
                     }
@@ -203,12 +271,70 @@ public final class MapsActivity extends Activity {
         });
     }
 
+    private void showLibrary() {
+        libraryButton.setEnabled(false);
+        importButton.setEnabled(false);
+        ARCHIVE_IO.execute(() -> {
+            try {
+                List<OfflineMap> maps = OfflineMap.library(getApplicationContext());
+                handler.post(() -> {
+                    if (!isDestroyed()) {
+                        libraryButton.setEnabled(!importing);
+                        importButton.setEnabled(!importing);
+                        displayLibrary(maps);
+                    }
+                });
+            } catch (IOException failure) {
+                handler.post(() -> {
+                    if (!isDestroyed()) {
+                        libraryButton.setEnabled(!importing);
+                        importButton.setEnabled(!importing);
+                        message("Cortex could not open the offline map library.");
+                    }
+                });
+            }
+        });
+    }
+
+    private void displayLibrary(List<OfflineMap> maps) {
+        String[] names = new String[maps.size()];
+        for (int i = 0; i < names.length; i++) {
+            OfflineMap item = maps.get(i);
+            names[i] = (archive != null && archive.file().equals(item.file()) ? "Active · " : "") + item.title();
+        }
+        AlertDialog.Builder library = new AlertDialog.Builder(this).setTitle("Offline map library")
+            .setPositiveButton("Import PMTiles", (dialog, which) -> chooseArchive()).setNegativeButton("Close", null);
+        if (maps.isEmpty()) {
+            library.setMessage("Import a raster or vector PMTiles archive to start your library.");
+        } else {
+            library.setItems(names, (dialog, index) -> mapDetails(maps.get(index)));
+        }
+        library.show();
+    }
+
+    private void mapDetails(OfflineMap item) {
+        String details = String.format(Locale.getDefault(), "%s · Zoom %d–%d\n%s\nCenter %.4f, %.4f",
+            item.vector() ? "Vector" : "Raster", item.minZoom(), item.maxZoom(),
+            Formatter.formatFileSize(this, item.file().length()), item.center().getLatitude(), item.center().getLongitude());
+        if (!item.attribution().isEmpty()) {
+            details += "\n" + Html.fromHtml(item.attribution(), Html.FROM_HTML_MODE_LEGACY).toString().trim();
+        }
+        new AlertDialog.Builder(this).setTitle(item.title()).setMessage(details)
+            .setPositiveButton("Use map", (dialog, which) -> updateArchive(
+                () -> OfflineMap.select(getApplicationContext(), item), true, "Opening offline map…"))
+            .setNeutralButton("Remove", (dialog, which) -> new AlertDialog.Builder(this)
+                .setTitle("Remove offline map?").setMessage(item.title()).setNegativeButton("Cancel", null)
+                .setPositiveButton("Remove", (confirm, choice) -> updateArchive(
+                    () -> OfflineMap.remove(getApplicationContext(), item), false, "Removing offline map…")).show())
+            .setNegativeButton("Close", null).show();
+    }
+
     private CharSequence mapStatusText() {
         if (archive == null) {
             return "Import a PMTiles map to see offline coverage.";
         }
         String credit = Html.fromHtml(archive.attribution(), Html.FROM_HTML_MODE_LEGACY).toString().trim();
-        return credit.isEmpty() ? "Offline PMTiles" : "Offline PMTiles · " + credit;
+        return credit.isEmpty() || credit.equals(archive.title()) ? archive.title() : archive.title() + " · " + credit;
     }
 
     private void loadStyle(boolean focusArchive) {
@@ -219,14 +345,25 @@ public final class MapsActivity extends Activity {
             map.setStyle(MapStyle.build(archive), style -> {
                 mapStatus.setText(mapStatusText());
                 MapStyle.waypoints(style, store.waypoints());
+                MapStyle.parking(style, store.parking());
                 renderRoute(style);
                 if (focusArchive && archive != null) {
                     center(archive.center(), archive.zoom());
                     centered = true;
                 }
+                focusParking();
             });
         } catch (JSONException unsupported) {
             mapStatus.setText("Cortex could not style this PMTiles archive.");
+        }
+    }
+
+    private void focusParking() {
+        if (pendingParking != null && map != null) {
+            center(pendingParking, 16);
+            if (!importing) {
+                pendingParking = null;
+            }
         }
     }
 
@@ -501,6 +638,13 @@ public final class MapsActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
+        started = true;
+        if (view != null) {
+            startMapView();
+        }
+    }
+
+    private void startMapView() {
         view.onStart();
         if (selectedTrack != 0 && route.isEmpty()) {
             setRoute(store.fixes(selectedTrack));
@@ -509,37 +653,55 @@ public final class MapsActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        view.onResume();
-        updateView();
+        resumed = true;
+        if (view != null) {
+            view.onResume();
+            if (map != null) {
+                map.getStyle(style -> MapStyle.parking(style, store.parking()));
+            }
+            updateView();
+        }
     }
 
     @Override protected void onPause() {
+        resumed = false;
         handler.removeCallbacks(tick);
         pausePlayback();
-        view.onPause();
+        if (view != null) {
+            view.onPause();
+        }
         super.onPause();
     }
 
     @Override protected void onStop() {
-        view.onStop();
+        started = false;
+        if (view != null) {
+            view.onStop();
+        }
         super.onStop();
     }
 
     @Override protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
-        view.onDestroy();
+        if (view != null) {
+            view.onDestroy();
+        }
         super.onDestroy();
     }
 
     @Override public void onLowMemory() {
         super.onLowMemory();
-        view.onLowMemory();
+        if (view != null) {
+            view.onLowMemory();
+        }
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         Bundle mapState = new Bundle();
-        view.onSaveInstanceState(mapState);
+        if (view != null) {
+            view.onSaveInstanceState(mapState);
+        }
         state.putBundle("map", mapState);
         state.putLong("selected_track", selectedTrack);
         state.putBoolean("map_centered", centered);

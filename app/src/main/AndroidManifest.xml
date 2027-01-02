@@ -16,6 +16,7 @@
             android:exported="false"
             android:foregroundServiceType="location" />
         <activity android:name=".maps.MapsActivity" android:exported="false" />
+        <activity android:name=".maps.GpsToolsActivity" android:exported="false" />
         <provider
             android:name=".UpdateFileProvider"
             android:authorities="${applicationId}.updates"

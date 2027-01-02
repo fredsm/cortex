@@ -4,11 +4,13 @@ Cortex is a personal Android workspace for Maps & GPS, Gateway, Automation, and 
 
 ## Offline Maps & GPS
 
-- Open **Maps & GPS → Import PMTiles** and choose a PMTiles v3 archive from Android Files. Cortex keeps a private copy so the map opens without a network connection. Importing another archive replaces the active map. Allow space for the new archive while it is copied.
+- Open **Maps & GPS → Import PMTiles** and choose a PMTiles v3 archive from Android Files. Cortex keeps a private copy so the map opens without a network connection. **Map library** lists the saved archives, shows their type, size, center, and zoom range, and lets you switch the active map or remove a copy.
 - Use a PNG, JPEG, or WebP raster archive for imagery, or a vector archive with `vector_layers` metadata. Vector maps use Cortex's built-in geometry styling. They display shapes, roads, and points without an external style or font download.
 - Long-press the map or use **Save pin** to name and save a waypoint. Open **Waypoints** to find it on the map or delete it.
 - Tap **Record GPS**, grant precise location, and wait for a GPS fix. Recording continues through the foreground service while the screen is off. Stop from Maps or the recording notification. Cortex saves fixes as they arrive, and the selected power profile sets the requested GPS interval at the start of each recording.
 - Open **Tracks**, choose a recording, then use **Play 10×** or scrub the timeline. The track remains on the device along with saved waypoints.
+- Open **Live GPS** to see fix status and age, coordinates, accuracy, altitude, speed, course, and satellites when Android reports them. **Car Finder** saves a fresh parking fix and can show the straight-line distance and compass bearing back to it or open the saved pin on the map.
+- Cortex stores its own files under the private `Cortex/` root. `Maps/Archives` holds imported maps, `Maps/Data` holds the database, and `Updates` holds APK downloads. Opening Maps after upgrading from 0.1.6 migrates the existing map, waypoints, and track fixes.
 
 ## Build
 

@@ -35,7 +35,6 @@ import javax.net.ssl.HttpsURLConnection;
 final class UpdateClient {
     private static final int MAX_MANIFEST_BYTES = 64 * 1024;
     private static final long MAX_APK_BYTES = 512L * 1024 * 1024;
-    private static final String UPDATE_DIRECTORY = "app-updates";
     private static final String HEX = "0123456789abcdef";
 
     private final Context context;
@@ -149,7 +148,7 @@ final class UpdateClient {
     }
 
     File readyFile(Release release) {
-        return new File(new File(context.getFilesDir(), UPDATE_DIRECTORY),
+        return new File(CortexStorage.updates(context),
             release.versionCode() + "-" + release.checksum() + ".apk");
     }
 
@@ -162,7 +161,7 @@ final class UpdateClient {
     }
 
     void cleanStaging(Release keep) {
-        File folder = new File(context.getFilesDir(), UPDATE_DIRECTORY);
+        File folder = CortexStorage.updates(context);
         File retained = keep == null ? null : readyFile(keep);
         File[] files = folder.listFiles((dir, name) -> name.matches("[0-9]+-[a-f0-9]{64}(?:\\.part)?\\.apk"));
         if (files != null) {

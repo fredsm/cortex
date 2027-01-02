@@ -3,9 +3,14 @@ package app.cortex.android.maps;
 import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
+import android.database.DatabaseUtils;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteException;
 import android.database.sqlite.SQLiteOpenHelper;
 
+import app.cortex.android.CortexStorage;
+
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -13,8 +18,10 @@ final class MapStore extends SQLiteOpenHelper {
     record Fix(double latitude, double longitude, long time) {}
     record Waypoint(long id, String name, double latitude, double longitude) {}
     record Track(long id, long started, int points) {}
+    record Parking(double latitude, double longitude, long time, float accuracy) {}
 
     private static MapStore instance;
+    private final File legacy;
 
     static synchronized MapStore get(Context context) {
         if (instance == null) {
@@ -24,7 +31,8 @@ final class MapStore extends SQLiteOpenHelper {
     }
 
     private MapStore(Context context) {
-        super(context, "maps.db", null, 1);
+        super(context, new File(CortexStorage.maps(context), "Data/maps.db").getAbsolutePath(), null, 1);
+        legacy = context.getDatabasePath("maps.db");
         setWriteAheadLoggingEnabled(true);
     }
 
@@ -38,6 +46,40 @@ final class MapStore extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE fixes (id INTEGER PRIMARY KEY, track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, "
             + "lat REAL NOT NULL, lon REAL NOT NULL, recorded INTEGER NOT NULL)");
         db.execSQL("CREATE INDEX fixes_by_track ON fixes (track_id, id)");
+        db.execSQL("CREATE TABLE parking (id INTEGER PRIMARY KEY CHECK (id=1), lat REAL NOT NULL, "
+            + "lon REAL NOT NULL, recorded INTEGER NOT NULL, accuracy REAL NOT NULL)");
+        if (legacy.isFile()) {
+            // SQLiteOpenHelper commits the entire creation and copy together, including all track fixes.
+            try (SQLiteDatabase source = SQLiteDatabase.openDatabase(legacy.getPath(), null, SQLiteDatabase.OPEN_READONLY)) {
+                copyTable(source, db, "waypoints");
+                copyTable(source, db, "tracks");
+                copyTable(source, db, "fixes");
+            }
+        }
+    }
+
+    @Override public void onOpen(SQLiteDatabase db) {
+        super.onOpen(db);
+        if (!db.isReadOnly() && legacy.isFile()) {
+            // Keep the legacy database until the migrated transaction is checkpointed to the new file.
+            try (Cursor checkpoint = db.rawQuery("PRAGMA wal_checkpoint(FULL)", null)) {
+                if (checkpoint.moveToFirst() && checkpoint.getInt(0) == 0) {
+                    SQLiteDatabase.deleteDatabase(legacy);
+                }
+            } catch (SQLiteException deferred) {
+                // A later open can retry cleanup. The committed destination remains usable.
+            }
+        }
+    }
+
+    private static void copyTable(SQLiteDatabase source, SQLiteDatabase destination, String table) {
+        try (Cursor rows = source.query(table, null, null, null, null, null, "id")) {
+            while (rows.moveToNext()) {
+                ContentValues record = new ContentValues();
+                DatabaseUtils.cursorRowToContentValues(rows, record);
+                destination.insertOrThrow(table, null, record);
+            }
+        }
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
@@ -52,6 +94,25 @@ final class MapStore extends SQLiteOpenHelper {
 
     void deleteWaypoint(long id) {
         getWritableDatabase().delete("waypoints", "id=?", new String[]{Long.toString(id)});
+    }
+
+    Parking parking() {
+        try (Cursor row = getReadableDatabase().rawQuery("SELECT lat, lon, recorded, accuracy FROM parking", null)) {
+            return row.moveToFirst()
+                ? new Parking(row.getDouble(0), row.getDouble(1), row.getLong(2), row.getFloat(3)) : null;
+        }
+    }
+
+    void saveParking(Parking parking) {
+        ContentValues values = position(parking.latitude(), parking.longitude());
+        values.put("id", 1);
+        values.put("recorded", parking.time());
+        values.put("accuracy", parking.accuracy());
+        getWritableDatabase().replaceOrThrow("parking", null, values);
+    }
+
+    void clearParking() {
+        getWritableDatabase().delete("parking", null, null);
     }
 
     List<Waypoint> waypoints() {
