@@ -26,6 +26,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.core.content.FileProvider;
+import app.cortex.android.maps.MapsActivity;
 
 import java.io.File;
 import java.net.URI;
@@ -124,6 +125,10 @@ public final class MainActivity extends Activity {
     }
 
     private void open(String destination) {
+        if ("maps".equals(destination)) {
+            startActivity(new Intent(this, MapsActivity.class));
+            return;
+        }
         if (POWER.equals(destination)) {
             powerParent = screen;
         }

@@ -1,6 +1,14 @@
 # Cortex
 
-Cortex is a personal Android workspace for Maps & GPS, Gateway, Automation, and connected devices. This first build contains the navigation shell, settings, persistent power profile, and in-app updater. The feature menus show the planned tools. See [DESIGN.md](DESIGN.md) for the feature requirements and build order.
+Cortex is a personal Android workspace for Maps & GPS, Gateway, Automation, and connected devices. It includes offline Maps & GPS, a persistent power profile, and an in-app updater. Gateway, Automation, and Devices show the planned tools. See [DESIGN.md](DESIGN.md) for the feature requirements and build order.
+
+## Offline Maps & GPS
+
+- Open **Maps & GPS → Import PMTiles** and choose a PMTiles v3 archive from Android Files. Cortex keeps a private copy so the map opens without a network connection. Importing another archive replaces the active map. Allow space for the new archive while it is copied.
+- Use a PNG, JPEG, or WebP raster archive for imagery, or a vector archive with `vector_layers` metadata. Vector maps use Cortex's built-in geometry styling. They display shapes, roads, and points without an external style or font download.
+- Long-press the map or use **Save pin** to name and save a waypoint. Open **Waypoints** to find it on the map or delete it.
+- Tap **Record GPS**, grant precise location, and wait for a GPS fix. Recording continues through the foreground service while the screen is off. Stop from Maps or the recording notification. Cortex saves fixes as they arrive, and the selected power profile sets the requested GPS interval at the start of each recording.
+- Open **Tracks**, choose a recording, then use **Play 10×** or scrub the timeline. The track remains on the device along with saved waypoints.
 
 ## Build
 

@@ -3,7 +3,7 @@ package app.cortex.android;
 import android.content.Context;
 import android.content.SharedPreferences;
 
-enum PowerProfile {
+public enum PowerProfile {
     PERFORMANCE("Performance", "Prioritize responsiveness and detail."),
     NORMAL("Normal", "Balance responsiveness and battery use."),
     POWER_SAVING("Power Saving", "Reduce optional work and background activity.");
@@ -19,7 +19,7 @@ enum PowerProfile {
         this.description = description;
     }
 
-    static PowerProfile load(Context context) {
+    public static PowerProfile load(Context context) {
         String saved = preferences(context).getString(KEY, NORMAL.name());
         for (PowerProfile profile : values()) {
             if (profile.name().equals(saved)) {
