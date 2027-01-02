@@ -23,6 +23,8 @@ import java.util.concurrent.Executors;
 public final class GpxExchangeActivity extends Activity {
     private static final int IMPORT = 1;
     private static final int EXPORT = 2;
+    private static final int IMPORT_TRK = 3;
+    private static final int EXPORT_TRK = 4;
     private static final ExecutorService DOCUMENT_IO = Executors.newSingleThreadExecutor();
     private static final String GPX_MIME = "application/gpx+xml";
 
@@ -41,13 +43,15 @@ public final class GpxExchangeActivity extends Activity {
             track = state.getLong("track");
             exportTracks = state.getBoolean("tracks");
         }
-        LinearLayout content = CollectionsActivity.page(this, "GPX files");
+        LinearLayout content = CollectionsActivity.page(this, "Track & waypoint files");
         actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.VERTICAL);
         content.addView(actions);
         CollectionsActivity.button(actions, "Import GPX", () -> pickGroup(true));
-        CollectionsActivity.button(actions, "Export tracks", this::pickTrack);
+        CollectionsActivity.button(actions, "Export tracks as GPX", () -> pickTrack(false));
         CollectionsActivity.button(actions, "Export waypoints", () -> pickGroup(false));
+        CollectionsActivity.button(actions, "Import Callisto TRK", () -> openNativeDocument(false, ""));
+        CollectionsActivity.button(actions, "Export Callisto TRK", () -> pickTrack(true));
         status = CollectionsActivity.label(this, "", 15);
         status.setAccessibilityLiveRegion(TextView.ACCESSIBILITY_LIVE_REGION_POLITE);
         content.addView(status);
@@ -76,19 +80,29 @@ public final class GpxExchangeActivity extends Activity {
             }).setNegativeButton("Cancel", null).show();
     }
 
-    private void pickTrack() {
+    private void pickTrack(boolean nativeFormat) {
         List<MapStore.Track> tracks = savedTracks();
         if (tracks.isEmpty()) {
             status.setText("There are no saved tracks to export.");
             return;
         }
         List<String> options = new ArrayList<>();
-        options.add("All saved tracks");
+        if (!nativeFormat) {
+            options.add("All saved tracks");
+        }
         tracks.forEach(item -> options.add(item.title() + " · " + item.points() + " fixes"));
         new AlertDialog.Builder(this).setTitle("Choose a track to export")
             .setItems(options.toArray(new String[0]), (dialog, index) -> {
-                track = index == 0 ? 0 : tracks.get(index - 1).id();
+                track = nativeFormat ? tracks.get(index).id() : index == 0 ? 0 : tracks.get(index - 1).id();
                 exportTracks = true;
+                if (nativeFormat) {
+                    if (tracks.get(index).points() > NativeTrack.MAX_ENTRIES) {
+                        status.setText("This track exceeds the Callisto file limit. Export as GPX.");
+                    } else {
+                        openNativeDocument(true, "Cortex-track-" + track + ".trk");
+                    }
+                    return;
+                }
                 openDocument(true, track == 0 ? "Cortex-tracks.gpx" : "Cortex-track-" + track + ".gpx");
             }).setNegativeButton("Cancel", null).show();
     }
@@ -112,9 +126,22 @@ public final class GpxExchangeActivity extends Activity {
         }
     }
 
+    private void openNativeDocument(boolean exporting, String filename) {
+        Intent intent = new Intent(exporting ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE).setType(exporting ? "application/octet-stream" : "*/*");
+        if (exporting) {
+            intent.putExtra(Intent.EXTRA_TITLE, filename);
+        }
+        try {
+            startActivityForResult(intent, exporting ? EXPORT_TRK : IMPORT_TRK);
+        } catch (ActivityNotFoundException missing) {
+            status.setText("No Android document picker is available.");
+        }
+    }
+
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if ((request != IMPORT && request != EXPORT) || result != RESULT_OK || data == null || data.getData() == null) {
+        if (request < IMPORT || request > EXPORT_TRK || result != RESULT_OK || data == null || data.getData() == null) {
             return;
         }
         Uri uri = data.getData();
@@ -122,17 +149,49 @@ public final class GpxExchangeActivity extends Activity {
         long chosenTrack = track;
         boolean tracks = exportTracks;
         setBusy(true);
-        status.setText(request == IMPORT ? "Importing GPX…" : "Exporting GPX…");
+        boolean importing = request == IMPORT || request == IMPORT_TRK;
+        String format = request >= IMPORT_TRK ? "TRK" : "GPX";
+        status.setText((importing ? "Importing " : "Exporting ") + format + "…");
         DOCUMENT_IO.execute(() -> {
             try {
-                String message = request == IMPORT ? importDocument(uri, chosenGroup)
-                    : exportDocument(uri, chosenGroup, chosenTrack, tracks);
+                String message = switch (request) {
+                    case IMPORT -> importDocument(uri, chosenGroup);
+                    case IMPORT_TRK -> importNative(uri);
+                    case EXPORT_TRK -> exportNative(uri, chosenTrack);
+                    default -> exportDocument(uri, chosenGroup, chosenTrack, tracks);
+                };
                 finishTransfer(message);
             } catch (IOException | SQLiteException | SecurityException | IllegalArgumentException error) {
                 finishTransfer(error instanceof IOException && error.getMessage() != null
-                    ? error.getMessage() : request == IMPORT ? "Cortex could not import this GPX file." : "Cortex could not write this GPX file.");
+                    ? error.getMessage() : "Cortex could not " + (importing ? "import" : "write") + " this " + format + " file.");
             }
         });
+    }
+
+    private String importNative(Uri uri) throws IOException {
+        try (InputStream input = getContentResolver().openInputStream(uri)) {
+            if (input == null) {
+                throw new IOException("Android could not open this TRK file.");
+            }
+            NativeTrack.Data data = NativeTrack.read(input);
+            long id = store.importNativeTrack(data, "");
+            TrackArchive.save(this, id);
+            return "Imported Callisto track · " + data.fixes().size() + " fixes.";
+        }
+    }
+
+    private String exportNative(Uri uri, long track) throws IOException {
+        NativeTrack.Data data = store.nativeTrack(track);
+        if (data == null || data.fixes().size() + data.pauses().size() > NativeTrack.MAX_ENTRIES) {
+            throw new IOException("This track is unavailable or exceeds the Callisto file limit. Try GPX.");
+        }
+        try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
+            if (output == null) {
+                throw new IOException("Android could not create the TRK file.");
+            }
+            NativeTrack.write(output, TrackArchive.withSegments(data, store.isImportedTrack(track)), 0);
+            return "Exported Callisto track · " + data.fixes().size() + " fixes.";
+        }
     }
 
     private String importDocument(Uri uri, long targetGroup) throws IOException {

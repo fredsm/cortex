@@ -116,6 +116,9 @@ public final class GpsToolsActivity extends Activity implements LocationListener
         LinearLayout savedTools = row(content);
         map = button(savedTools, "Show on map", this::showParkingOnMap);
         clear = button(savedTools, "Clear parking", this::confirmClear);
+        if (car) {
+            button(row(content), "Parking history", this::showParkingHistory);
+        }
         setContentView(scroll);
         refresh();
     }
@@ -304,10 +307,41 @@ public final class GpsToolsActivity extends Activity implements LocationListener
     }
 
     private void showParkingOnMap() {
-        if (parking != null) {
-            setResult(RESULT_OK, new Intent().putExtra("latitude", parking.latitude()).putExtra("longitude", parking.longitude()));
+        showParkingOnMap(parking);
+    }
+
+    private void showParkingOnMap(MapStore.Parking position) {
+        if (position != null) {
+            setResult(RESULT_OK, new Intent().putExtra(CollectionsActivity.LATITUDE, position.latitude())
+                .putExtra(CollectionsActivity.LONGITUDE, position.longitude()));
             finish();
         }
+    }
+
+    private void showParkingHistory() {
+        var history = store.parkingHistory();
+        if (history.isEmpty()) {
+            Toast.makeText(this, "No previous car pins.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String[] labels = history.stream().map(pin -> date(pin.time()) + "\n"
+            + coordinates(pin.latitude(), pin.longitude())).toArray(String[]::new);
+        new AlertDialog.Builder(this).setTitle("Parking history").setItems(labels, (dialog, item) -> {
+            MapStore.Parking pin = history.get(item);
+            new AlertDialog.Builder(this).setTitle(date(pin.time()))
+                .setMessage(coordinates(pin.latitude(), pin.longitude()))
+                .setPositiveButton("Show on map", (action, selected) -> showParkingOnMap(pin))
+                .setNeutralButton("Restore", (action, selected) -> {
+                    try {
+                        parking = new MapStore.Parking(pin.latitude(), pin.longitude(), System.currentTimeMillis(), pin.accuracy());
+                        store.saveParking(parking);
+                        refresh();
+                    } catch (android.database.sqlite.SQLiteException error) {
+                        parking = store.parking();
+                        Toast.makeText(this, "Cortex could not restore this car pin.", Toast.LENGTH_LONG).show();
+                    }
+                }).setNegativeButton("Close", null).show();
+        }).setNegativeButton("Close", null).show();
     }
 
     private void confirmClear() {

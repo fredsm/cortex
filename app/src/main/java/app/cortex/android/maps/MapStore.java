@@ -21,7 +21,12 @@ final class MapStore extends SQLiteOpenHelper {
     static final long UNKNOWN_TIME = Long.MIN_VALUE;
 
     record Fix(double latitude, double longitude, long time, Long elapsedMillis, boolean segmentStart,
-               Float accuracy, Double altitude, Float speed) {}
+               Float accuracy, Double altitude, Float speed, boolean external) {
+        Fix(double latitude, double longitude, long time, Long elapsedMillis, boolean segmentStart,
+            Float accuracy, Double altitude, Float speed) {
+            this(latitude, longitude, time, elapsedMillis, segmentStart, accuracy, altitude, speed, false);
+        }
+    }
     record Waypoint(long id, long group, String name, double latitude, double longitude,
                     long time, Double altitude, String description) {}
     record Group(long id, String name, int points) {}
@@ -35,7 +40,8 @@ final class MapStore extends SQLiteOpenHelper {
         }
     }
     record Place(long id, String name, double latitude, double longitude, String category,
-                 String address, String notes, boolean favorite) {}
+                 String address, String tags, String notes, boolean favorite,
+                 Double altitude, Float accuracy, long created, long updated) {}
     record SearchResult(String name, double latitude, double longitude, String detail, long group) {}
     record Parking(double latitude, double longitude, long time, float accuracy) {}
 
@@ -50,7 +56,7 @@ final class MapStore extends SQLiteOpenHelper {
     }
 
     private MapStore(Context context) {
-        super(context, new File(CortexStorage.maps(context), "Data/maps.db").getAbsolutePath(), null, 3);
+        super(context, new File(CortexStorage.maps(context), "Data/maps.db").getAbsolutePath(), null, 5);
         legacy = context.getDatabasePath("maps.db");
         setWriteAheadLoggingEnabled(true);
     }
@@ -77,6 +83,8 @@ final class MapStore extends SQLiteOpenHelper {
             }
         }
         addCollections(db);
+        addNativeTracks(db);
+        addPlaceMetadata(db);
     }
 
     @Override public void onOpen(SQLiteDatabase db) {
@@ -114,6 +122,32 @@ final class MapStore extends SQLiteOpenHelper {
         if (oldVersion < 3) {
             addCollections(db);
         }
+        if (oldVersion < 4) {
+            addNativeTracks(db);
+        }
+        if (oldVersion < 5) {
+            addPlaceMetadata(db);
+        }
+    }
+
+    private static void addNativeTracks(SQLiteDatabase db) {
+        db.execSQL("ALTER TABLE tracks ADD COLUMN interval_seconds INTEGER NOT NULL DEFAULT 5");
+        db.execSQL("ALTER TABLE fixes ADD COLUMN external INTEGER NOT NULL DEFAULT 0");
+        db.execSQL("CREATE TABLE track_pauses (id INTEGER PRIMARY KEY, track_id INTEGER NOT NULL "
+            + "REFERENCES tracks(id) ON DELETE CASCADE, after_points INTEGER NOT NULL, began INTEGER NOT NULL, ended INTEGER NOT NULL)");
+        db.execSQL("CREATE INDEX pauses_by_track ON track_pauses(track_id, id)");
+        db.execSQL("CREATE TABLE parking_history (id INTEGER PRIMARY KEY, lat REAL NOT NULL, lon REAL NOT NULL, "
+            + "recorded INTEGER NOT NULL, accuracy REAL NOT NULL)");
+        db.execSQL("CREATE TABLE last_position (id INTEGER PRIMARY KEY CHECK(id=1), lat REAL NOT NULL, lon REAL NOT NULL, "
+            + "recorded INTEGER NOT NULL, accuracy REAL NOT NULL)");
+        db.execSQL("ALTER TABLE saved_places ADD COLUMN tags TEXT NOT NULL DEFAULT ''");
+    }
+
+    private static void addPlaceMetadata(SQLiteDatabase db) {
+        db.execSQL("ALTER TABLE saved_places ADD COLUMN altitude REAL");
+        db.execSQL("ALTER TABLE saved_places ADD COLUMN accuracy REAL");
+        db.execSQL("ALTER TABLE saved_places ADD COLUMN created INTEGER");
+        db.execSQL("ALTER TABLE saved_places ADD COLUMN updated INTEGER");
     }
 
     private static void addCollections(SQLiteDatabase db) {
@@ -205,15 +239,56 @@ final class MapStore extends SQLiteOpenHelper {
     }
 
     void saveParking(Parking parking) {
+        changeParking(parking);
+    }
+
+    void clearParking() {
+        changeParking(null);
+    }
+
+    private void changeParking(Parking replacement) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            db.execSQL("INSERT INTO parking_history (lat, lon, recorded, accuracy) SELECT lat, lon, recorded, accuracy FROM parking");
+            if (replacement == null) {
+                db.delete("parking", null, null);
+            } else {
+                db.replaceOrThrow("parking", null, parkingValues(replacement));
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    private static ContentValues parkingValues(Parking parking) {
         ContentValues values = position(parking.latitude(), parking.longitude());
         values.put("id", 1);
         values.put("recorded", parking.time());
         values.put("accuracy", parking.accuracy());
-        getWritableDatabase().replaceOrThrow("parking", null, values);
+        return values;
     }
 
-    void clearParking() {
-        getWritableDatabase().delete("parking", null, null);
+    List<Parking> parkingHistory() {
+        List<Parking> result = new ArrayList<>();
+        try (Cursor rows = getReadableDatabase().rawQuery(
+            "SELECT lat, lon, recorded, accuracy FROM parking_history ORDER BY id DESC", null)) {
+            while (rows.moveToNext()) {
+                result.add(new Parking(rows.getDouble(0), rows.getDouble(1), rows.getLong(2), rows.getFloat(3)));
+            }
+        }
+        return result;
+    }
+
+    Parking lastPosition() {
+        try (Cursor row = getReadableDatabase().rawQuery("SELECT lat, lon, recorded, accuracy FROM last_position", null)) {
+            return row.moveToFirst() ? new Parking(row.getDouble(0), row.getDouble(1), row.getLong(2), row.getFloat(3)) : null;
+        }
+    }
+
+    void saveLastPosition(Parking position) {
+        getWritableDatabase().replaceOrThrow("last_position", null, parkingValues(position));
     }
 
     List<Waypoint> waypoints(long group) {
@@ -231,15 +306,16 @@ final class MapStore extends SQLiteOpenHelper {
         return result;
     }
 
-    long createTrack() {
-        return insertTrack(getWritableDatabase(), System.currentTimeMillis(), "", false);
+    long createTrack(int interval) {
+        return insertTrack(getWritableDatabase(), System.currentTimeMillis(), "", false, interval);
     }
 
-    private static long insertTrack(SQLiteDatabase db, long started, String name, boolean imported) {
+    private static long insertTrack(SQLiteDatabase db, long started, String name, boolean imported, int interval) {
         ContentValues values = new ContentValues();
         values.put("started", started);
         values.put("name", name);
         values.put("imported", imported ? 1 : 0);
+        values.put("interval_seconds", interval);
         return db.insertOrThrow("tracks", null, values);
     }
 
@@ -256,7 +332,54 @@ final class MapStore extends SQLiteOpenHelper {
         values.put("accuracy", fix.accuracy());
         values.put("altitude", fix.altitude());
         values.put("speed", fix.speed());
+        values.put("external", fix.external() ? 1 : 0);
         db.insertOrThrow("fixes", null, values);
+    }
+
+    void appendPause(long track, NativeTrack.Pause pause) {
+        insertPause(getWritableDatabase(), track, pause);
+    }
+
+    private static void insertPause(SQLiteDatabase db, long track, NativeTrack.Pause pause) {
+        ContentValues values = new ContentValues();
+        values.put("track_id", track);
+        values.put("after_points", pause.afterPoints());
+        values.put("began", pause.start());
+        values.put("ended", pause.end());
+        db.insertOrThrow("track_pauses", null, values);
+    }
+
+    NativeTrack.Data nativeTrack(long track) {
+        SQLiteDatabase db = getReadableDatabase();
+        try (Cursor row = db.rawQuery("SELECT started, interval_seconds FROM tracks WHERE id=?", id(track));
+             Cursor pauses = db.rawQuery("SELECT after_points, began, ended FROM track_pauses WHERE track_id=? ORDER BY id", id(track))) {
+            if (!row.moveToFirst()) {
+                return null;
+            }
+            List<NativeTrack.Pause> events = new ArrayList<>();
+            while (pauses.moveToNext()) {
+                events.add(new NativeTrack.Pause(pauses.getInt(0), pauses.getLong(1), pauses.getLong(2)));
+            }
+            return new NativeTrack.Data(row.getLong(0), row.getInt(1), fixes(track), events);
+        }
+    }
+
+    long importNativeTrack(NativeTrack.Data data, String name) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            long track = insertTrack(db, data.started(), name, true, data.interval());
+            for (Fix fix : data.fixes()) {
+                insertFix(db, track, fix);
+            }
+            for (NativeTrack.Pause pause : data.pauses()) {
+                insertPause(db, track, pause);
+            }
+            db.setTransactionSuccessful();
+            return track;
+        } finally {
+            db.endTransaction();
+        }
     }
 
     void deleteEmptyTrack(long id) {
@@ -297,7 +420,7 @@ final class MapStore extends SQLiteOpenHelper {
                         break;
                     }
                 }
-                long id = insertTrack(db, started, track.name(), true);
+                long id = insertTrack(db, started, track.name(), true, 5);
                 for (Fix fix : track.fixes()) {
                     insertFix(db, id, fix);
                 }
@@ -312,13 +435,17 @@ final class MapStore extends SQLiteOpenHelper {
         String pattern = "%" + escapeLike(search) + "%";
         List<Place> result = new ArrayList<>();
         String favorites = favoritesOnly ? "favorite=1 AND " : "";
-        try (Cursor rows = getReadableDatabase().rawQuery("SELECT id, name, lat, lon, category, address, notes, favorite "
+        try (Cursor rows = getReadableDatabase().rawQuery("SELECT id, name, lat, lon, category, address, tags, notes, favorite, "
+            + "altitude, accuracy, created, updated "
             + "FROM saved_places WHERE " + favorites
-            + "(name LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\' OR address LIKE ? ESCAPE '\\' OR notes LIKE ? ESCAPE '\\') "
-            + "ORDER BY favorite DESC, name COLLATE NOCASE, id", new String[]{pattern, pattern, pattern, pattern})) {
+            + "(name LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\' OR address LIKE ? ESCAPE '\\' "
+            + "OR tags LIKE ? ESCAPE '\\' OR notes LIKE ? ESCAPE '\\') "
+            + "ORDER BY favorite DESC, name COLLATE NOCASE, id", new String[]{pattern, pattern, pattern, pattern, pattern})) {
             while (rows.moveToNext()) {
                 result.add(new Place(rows.getLong(0), rows.getString(1), rows.getDouble(2), rows.getDouble(3),
-                    rows.getString(4), rows.getString(5), rows.getString(6), rows.getInt(7) != 0));
+                    rows.getString(4), rows.getString(5), rows.getString(6), rows.getString(7), rows.getInt(8) != 0,
+                    rows.isNull(9) ? null : rows.getDouble(9), rows.isNull(10) ? null : rows.getFloat(10),
+                    rows.isNull(11) ? UNKNOWN_TIME : rows.getLong(11), rows.isNull(12) ? UNKNOWN_TIME : rows.getLong(12)));
             }
         }
         return result;
@@ -335,7 +462,7 @@ final class MapStore extends SQLiteOpenHelper {
         List<SearchResult> results = new ArrayList<>();
         try (Cursor rows = getReadableDatabase().rawQuery(
             "WITH catalog(name, lat, lon, detail, notes, preferred, kind, group_id, item_id) AS ("
-                + "SELECT name, lat, lon, trim(category || ' ' || address), notes, favorite, 1, 0, id FROM saved_places "
+                + "SELECT name, lat, lon, trim(category || ' ' || address), tags || ' ' || notes, favorite, 1, 0, id FROM saved_places "
                 + "UNION ALL SELECT w.name, w.lat, w.lon, COALESCE(g.name, 'Default'), w.description, 0, 2, "
                 + "COALESCE(w.group_id, 1), w.id FROM waypoints w LEFT JOIN waypoint_groups g ON w.group_id=g.id) "
                 + "SELECT name, lat, lon, detail, kind, group_id FROM catalog WHERE " + scopeFilter
@@ -362,8 +489,13 @@ final class MapStore extends SQLiteOpenHelper {
         values.put("name", place.name());
         values.put("category", place.category());
         values.put("address", place.address());
+        values.put("tags", place.tags());
         values.put("notes", place.notes());
         values.put("favorite", place.favorite() ? 1 : 0);
+        values.put("altitude", place.altitude());
+        values.put("accuracy", place.accuracy());
+        values.put("created", place.created() == UNKNOWN_TIME ? null : place.created());
+        values.put("updated", place.updated() == UNKNOWN_TIME ? null : place.updated());
         SQLiteDatabase db = getWritableDatabase();
         if (place.id() == 0) {
             db.insertOrThrow("saved_places", null, values);
@@ -381,16 +513,28 @@ final class MapStore extends SQLiteOpenHelper {
     List<Fix> fixes(long track) {
         List<Fix> result = new ArrayList<>();
         try (Cursor rows = getReadableDatabase().rawQuery(
-            "SELECT lat, lon, recorded, elapsed_ms, segment_start, accuracy, altitude, speed "
+            "SELECT lat, lon, recorded, elapsed_ms, segment_start, accuracy, altitude, speed, external "
                 + "FROM fixes WHERE track_id=? ORDER BY id", new String[]{Long.toString(track)})) {
             while (rows.moveToNext()) {
-                result.add(new Fix(rows.getDouble(0), rows.getDouble(1), rows.getLong(2),
-                    rows.isNull(3) ? null : rows.getLong(3), rows.getInt(4) != 0,
-                    rows.isNull(5) ? null : rows.getFloat(5), rows.isNull(6) ? null : rows.getDouble(6),
-                    rows.isNull(7) ? null : rows.getFloat(7)));
+                result.add(fix(rows));
             }
         }
         return result;
+    }
+
+    Fix firstFix(long track) {
+        try (Cursor row = getReadableDatabase().rawQuery(
+            "SELECT lat, lon, recorded, elapsed_ms, segment_start, accuracy, altitude, speed, external "
+                + "FROM fixes WHERE track_id=? ORDER BY id LIMIT 1", id(track))) {
+            return row.moveToFirst() ? fix(row) : null;
+        }
+    }
+
+    private static Fix fix(Cursor rows) {
+        return new Fix(rows.getDouble(0), rows.getDouble(1), rows.getLong(2),
+            rows.isNull(3) ? null : rows.getLong(3), rows.getInt(4) != 0,
+            rows.isNull(5) ? null : rows.getFloat(5), rows.isNull(6) ? null : rows.getDouble(6),
+            rows.isNull(7) ? null : rows.getFloat(7), rows.getInt(8) != 0);
     }
 
     private static ContentValues position(double lat, double lon) {

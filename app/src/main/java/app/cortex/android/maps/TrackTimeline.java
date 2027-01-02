@@ -30,7 +30,8 @@ final class TrackTimeline {
             boolean timed = previous.time() != MapStore.UNKNOWN_TIME && current.time() != MapStore.UNKNOWN_TIME;
             long elapsed = previous.elapsedMillis() != null && current.elapsedMillis() != null
                 ? current.elapsedMillis() - previous.elapsedMillis() : timed ? current.time() - previous.time() : -1;
-            if (current.segmentStart() || !imported && (elapsed < 0 || elapsed >= GAP_MILLIS)) {
+            if (current.segmentStart() || !imported && (elapsed < 0
+                || current.elapsedMillis() == null && elapsed >= GAP_MILLIS)) {
                 segments.add(new Segment(segmentStart, index));
                 segmentStart = index;
                 offsets[index] = offsets[index - 1] + GAP_PREVIEW_MILLIS;
@@ -47,6 +48,10 @@ final class TrackTimeline {
 
     long duration() {
         return offsets.length == 0 ? 0 : offsets[offsets.length - 1];
+    }
+
+    long offset(int point) {
+        return offsets[point];
     }
 
     int pointAt(long millis) {

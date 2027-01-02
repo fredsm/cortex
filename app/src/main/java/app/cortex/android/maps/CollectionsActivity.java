@@ -29,9 +29,13 @@ import java.util.Locale;
 
 public final class CollectionsActivity extends Activity {
     static final String SAVED_PLACES = "saved_places";
+    static final String ADD_PLACE = "add_place";
     static final String MAP_GROUP = "map_group";
     static final String LATITUDE = "latitude";
     static final String LONGITUDE = "longitude";
+    static final String GPS_ALTITUDE = "gps_altitude";
+    static final String GPS_ACCURACY = "gps_accuracy";
+    static final String GUIDE_PLACE = "guide_place";
     private static final int NAME_LENGTH = 120;
 
     private MapStore store;
@@ -78,6 +82,9 @@ public final class CollectionsActivity extends Activity {
             });
         }
         refresh();
+        if (placesMode && state == null && getIntent().getBooleanExtra(ADD_PLACE, false)) {
+            editPlace(null);
+        }
     }
 
     private void refresh() {
@@ -187,14 +194,25 @@ public final class CollectionsActivity extends Activity {
 
     private void placeDetails(MapStore.Place place) {
         String details = coordinates(place.latitude(), place.longitude());
-        for (String line : new String[]{place.category(), place.address(), place.notes()}) {
+        for (String line : new String[]{place.category(), place.address(), place.tags(), place.notes()}) {
             if (!line.isEmpty()) {
                 details += "\n" + line;
             }
         }
+        if (place.altitude() != null) {
+            details += String.format(Locale.getDefault(), "\nAltitude %.0f m", place.altitude());
+        }
+        if (place.accuracy() != null) {
+            details += String.format(Locale.getDefault(), "\nGPS accuracy ±%.0f m", place.accuracy());
+        }
         new AlertDialog.Builder(this).setTitle(place.name()).setMessage(details)
             .setPositiveButton("Show on map", (dialog, action) -> showOnMap(place.latitude(), place.longitude(), null))
-            .setNeutralButton("Edit", (dialog, action) -> editPlace(place)).setNegativeButton("Close", null).show();
+            .setNeutralButton("Edit", (dialog, action) -> editPlace(place))
+            .setNegativeButton("Guide", (dialog, action) -> {
+                setResult(RESULT_OK, new Intent().putExtra(LATITUDE, place.latitude()).putExtra(LONGITUDE, place.longitude())
+                    .putExtra(GUIDE_PLACE, place.name()));
+                finish();
+            }).show();
     }
 
     private void editPlace(MapStore.Place place) {
@@ -204,8 +222,15 @@ public final class CollectionsActivity extends Activity {
         double lon = place == null ? getIntent().getDoubleExtra(LONGITUDE, Double.NaN) : place.longitude();
         EditText latitude = coordinateField(fields, "Latitude", lat);
         EditText longitude = coordinateField(fields, "Longitude", lon);
+        Double initialAltitude = place == null
+            ? getIntent().hasExtra(GPS_ALTITUDE) ? getIntent().getDoubleExtra(GPS_ALTITUDE, 0) : null
+            : place.altitude();
+        Float initialAccuracy = place == null
+            ? getIntent().hasExtra(GPS_ACCURACY) ? getIntent().getFloatExtra(GPS_ACCURACY, 0) : null
+            : place.accuracy();
         EditText category = labeledField(fields, "Category", place == null ? "" : place.category(), NAME_LENGTH);
         EditText address = labeledField(fields, "Address", place == null ? "" : place.address(), 250);
+        EditText tags = labeledField(fields, "Tags", place == null ? "" : place.tags(), 250);
         EditText notes = labeledField(fields, "Notes", place == null ? "" : place.notes(), 8_192);
         notes.setSingleLine(false);
         CheckBox favorite = new CheckBox(this);
@@ -215,9 +240,14 @@ public final class CollectionsActivity extends Activity {
         Button delete = place == null ? null : button(fields, "Delete place", () -> {});
         AlertDialog dialog = editDialog(place == null ? "Add saved place" : "Edit saved place", scroll(fields), () -> {
             String required = requiredName(name);
+            double savedLat = coordinate(latitude, 90, "latitude");
+            double savedLon = coordinate(longitude, 180, "longitude");
+            boolean samePosition = Math.abs(savedLat - lat) < 0.0000001 && Math.abs(savedLon - lon) < 0.0000001;
+            long now = System.currentTimeMillis();
             store.savePlace(new MapStore.Place(place == null ? 0 : place.id(), required,
-                coordinate(latitude, 90, "latitude"), coordinate(longitude, 180, "longitude"),
-                value(category), value(address), value(notes), favorite.isChecked()));
+                savedLat, savedLon, value(category), value(address), value(tags), value(notes), favorite.isChecked(),
+                samePosition ? initialAltitude : null, samePosition ? initialAccuracy : null,
+                place == null ? now : place.created(), now));
             refresh();
         });
         if (delete != null) {

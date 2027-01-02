@@ -56,10 +56,31 @@ record OfflineMap(File file, String title, boolean vector, JSONArray layers, Str
 
     static OfflineMap select(Context context, OfflineMap map) throws IOException, JSONException {
         OfflineMap verified = read(context, map.file());
-        if (!preferences(context).edit().putString("archive", map.file().getName()).commit()) {
+        if (!preferences(context).edit().putString("archive", map.file().getName())
+            .putString(preferenceKey(verified.vector()), map.file().getName()).commit()) {
             throw new IOException("Cortex could not save the active map.");
         }
         return verified;
+    }
+
+    static OfflineMap selectType(Context context, boolean vector) throws IOException, JSONException {
+        String name = preferences(context).getString(preferenceKey(vector), "");
+        List<OfflineMap> matches = new ArrayList<>();
+        for (OfflineMap map : library(context)) {
+            if (map.vector() == vector) {
+                matches.add(map);
+            }
+        }
+        OfflineMap preferred = matches.stream().filter(map -> map.file().getName().equals(name)).findFirst()
+            .orElse(matches.isEmpty() ? null : matches.get(0));
+        if (preferred == null) {
+            throw new IOException(vector ? "Import a vector PMTiles archive first." : "Import a satellite or raster PMTiles archive first.");
+        }
+        return select(context, preferred);
+    }
+
+    private static String preferenceKey(boolean vector) {
+        return vector ? "preferred_vector" : "preferred_raster";
     }
 
     static OfflineMap remove(Context context, OfflineMap map) throws IOException, JSONException {
@@ -96,12 +117,13 @@ record OfflineMap(File file, String title, boolean vector, JSONArray layers, Str
                 }
                 output.getFD().sync();
             }
-            read(context, candidate);
+            OfflineMap verified = read(context, candidate);
             if (!candidate.renameTo(archiveFile)) {
                 throw new IOException("Cortex could not move the archive into its library.");
             }
             if (!preferences(context).edit().putString("title." + archiveFile.getName(), title)
-                .putString("archive", archiveFile.getName()).commit()) {
+                .putString("archive", archiveFile.getName())
+                .putString(preferenceKey(verified.vector()), archiveFile.getName()).commit()) {
                 throw new IOException("Cortex could not save the imported map.");
             }
             committed = true;
