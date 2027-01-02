@@ -1,0 +1,272 @@
+name: Android Release APK
+run-name: Cortex ${{ inputs.version_name }} (code ${{ inputs.version_code }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Release version, for example 0.1.8'
+        required: true
+        type: string
+      version_code:
+        description: 'Android version code, for example 10'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release-apk-${{ github.ref }}-${{ inputs.version_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build unsigned release
+    if: github.repository == 'fredsm/cortex'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      version-name: ${{ steps.version.outputs.name }}
+      version-code: ${{ steps.version.outputs.code }}
+    steps:
+      - name: Validate release inputs
+        id: version
+        env:
+          VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_CODE: ${{ inputs.version_code }}
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/dev ]]; then
+            echo 'Select the dev branch in Run workflow.' >&2
+            exit 1
+          fi
+          if [[ ! "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$VERSION_CODE" =~ ^[1-9][0-9]{0,8}$ ]]; then
+            echo 'Use a version such as 0.1.8 and a positive integer code such as 10.' >&2
+            exit 1
+          fi
+          latest_code=$(curl --fail --silent --show-error --location --retry 3 --max-time 30 \
+            "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/cortex-update.json" \
+            | jq -er 'select(.applicationId == "app.cortex.android") | .versionCode | select(type == "number" and . >= 1 and (. == floor))')
+          if (( VERSION_CODE <= latest_code )); then
+            echo "Choose a version code above the published version code $latest_code." >&2
+            exit 1
+          fi
+          for tag in "apk-v$VERSION_NAME-$VERSION_CODE" "v$VERSION_NAME"; do
+            existing=$(git ls-remote --refs --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$tag")
+            if [[ -n "$existing" && "${existing%%$'\t'*}" != "$GITHUB_SHA" ]]; then
+              echo "Tag $tag points to another commit. Choose a new version." >&2
+              exit 1
+            fi
+          done
+          printf 'name=%s\ncode=%s\n' "$VERSION_NAME" "$VERSION_CODE" >> "$GITHUB_OUTPUT"
+
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Validate Gradle wrapper and set up cache
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+        with:
+          cache-read-only: true
+
+      - name: Install Android SDK packages
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"'
+
+      - name: Build and lint the release app
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+        run: |
+          ./gradlew --no-daemon :app:assembleRelease :app:lintRelease \
+            "-PcortexVersionName=$VERSION_NAME" "-PcortexVersionCode=$VERSION_CODE"
+
+      - name: Upload the unsigned APK for signing
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: cortex-unsigned-${{ steps.version.outputs.name }}-${{ steps.version.outputs.code }}
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 3
+
+  sign:
+    name: Sign release APK
+    needs: build
+    environment: android-release-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      VERSION_NAME: ${{ needs.build.outputs.version-name }}
+      VERSION_CODE: ${{ needs.build.outputs.version-code }}
+    steps:
+      - name: Set up JDK 17
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android signing tools
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"'
+
+      - name: Download the unsigned APK
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: cortex-unsigned-${{ needs.build.outputs.version-name }}-${{ needs.build.outputs.version-code }}
+          path: unsigned
+
+      - name: Verify APK package and version
+        shell: bash
+        run: |
+          badging=$("$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging unsigned/app-release-unsigned.apk)
+          grep -Fq "package: name='app.cortex.android' versionCode='$VERSION_CODE' versionName='$VERSION_NAME'" <<< "$badging"
+          if grep -q '^application-debuggable' <<< "$badging"; then
+            echo 'Expected a release APK.' >&2
+            exit 1
+          fi
+
+      - name: Sign with the Cortex release key
+        shell: bash
+        env:
+          CORTEX_RELEASE_KEYSTORE: ${{ secrets.CORTEX_RELEASE_KEYSTORE }}
+          CORTEX_RELEASE_PASSWORD: ${{ secrets.CORTEX_RELEASE_PASSWORD }}
+        run: |
+          : "${CORTEX_RELEASE_KEYSTORE:?The signing environment needs the keystore secret}"
+          : "${CORTEX_RELEASE_PASSWORD:?The signing environment needs the password secret}"
+          umask 077
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          temporary=$(mktemp -d "$RUNNER_TEMP/cortex-sign.XXXXXXXX")
+          trap 'rm -f -- "$temporary/cortex.p12" "$temporary/aligned.apk"; rmdir -- "$temporary"' EXIT
+          printf '%s' "$CORTEX_RELEASE_KEYSTORE" | base64 --decode > "$temporary/cortex.p12"
+          unset CORTEX_RELEASE_KEYSTORE
+          mkdir -p signed
+          output="signed/cortex-$VERSION_NAME.apk"
+          "$tools/zipalign" -P 16 4 unsigned/app-release-unsigned.apk "$temporary/aligned.apk"
+          "$tools/apksigner" sign --ks "$temporary/cortex.p12" --ks-key-alias cortex-release \
+            --ks-pass env:CORTEX_RELEASE_PASSWORD --key-pass env:CORTEX_RELEASE_PASSWORD \
+            --v4-signing-enabled false --out "$output" "$temporary/aligned.apk"
+          unset CORTEX_RELEASE_PASSWORD
+          fingerprint=$("$tools/apksigner" verify --print-certs "$output" \
+            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          if [[ "$fingerprint" != 07aaf2ed6d4a4b576a7a420eb8f5de365e782d4bf670b54347c667882404c9fa ]]; then
+            echo 'The signed APK did not use the existing Cortex release certificate.' >&2
+            exit 1
+          fi
+
+      - name: Check out the manifest generator
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          path: release-tools
+          sparse-checkout: tools/New-UpdateManifest.ps1
+          sparse-checkout-cone-mode: false
+
+      - name: Generate the update manifest from the signed APK
+        shell: pwsh
+        run: |
+          $version = $env:VERSION_NAME
+          $apk = "cortex-$version.apk"
+          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$version/$apk"
+          & ./release-tools/tools/New-UpdateManifest.ps1 -Apk "signed/$apk" -ApkUrl $url `
+            -OutputPath signed/cortex-update.json -Notes "Cortex $version"
+
+      - name: Upload the signed APK and update manifest
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: cortex-signed-${{ needs.build.outputs.version-name }}-${{ needs.build.outputs.version-code }}
+          path: |
+            signed/cortex-${{ needs.build.outputs.version-name }}.apk
+            signed/cortex-update.json
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish GitHub release
+    needs: [build, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: android-release-publish
+      cancel-in-progress: false
+    env:
+      VERSION_NAME: ${{ needs.build.outputs.version-name }}
+      VERSION_CODE: ${{ needs.build.outputs.version-code }}
+      RELEASE_COMMIT: ${{ github.sha }}
+    steps:
+      - name: Download the signed release files
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: cortex-signed-${{ needs.build.outputs.version-name }}-${{ needs.build.outputs.version-code }}
+          path: signed
+
+      - name: Create release tags and publish the APK and manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          tag="v$VERSION_NAME"
+          build_tag="apk-v$VERSION_NAME-$VERSION_CODE"
+          apk="cortex-$VERSION_NAME.apk"
+          manifest=signed/cortex-update.json
+          checksum=$(sha256sum "signed/$apk" | cut -d ' ' -f 1)
+          size=$(wc -c < "signed/$apk")
+          jq -e --arg name "$VERSION_NAME" --argjson code "$VERSION_CODE" \
+            --arg checksum "$checksum" --argjson size "$size" \
+            --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$apk" \
+            '.applicationId == "app.cortex.android" and .versionName == $name and .versionCode == $code
+             and .sha256 == $checksum and .sizeBytes == $size and .apkUrl == $url' "$manifest" >/dev/null
+
+          latest_code=$(curl --fail --silent --show-error --location --retry 3 --max-time 30 \
+            "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/cortex-update.json" \
+            | jq -er 'select(.applicationId == "app.cortex.android") | .versionCode | select(type == "number" and . >= 1 and (. == floor))')
+          if (( VERSION_CODE <= latest_code )); then
+            echo "Version code $VERSION_CODE must be above the published code $latest_code." >&2
+            exit 1
+          fi
+
+          repository_url="https://github.com/$GITHUB_REPOSITORY.git"
+          tag_commit() {
+            local entry
+            entry=$(git ls-remote --refs --tags "$repository_url" "refs/tags/$1") || return
+            printf '%s' "${entry%%$'\t'*}"
+          }
+          build_commit=$(tag_commit "$build_tag")
+          public_commit=$(tag_commit "$tag")
+          if [[ -n "$build_commit" && "$build_commit" != "$RELEASE_COMMIT" ]] ||
+             [[ -n "$public_commit" && "$public_commit" != "$RELEASE_COMMIT" ]]; then
+            echo 'A release tag already points to a different commit.' >&2
+            exit 1
+          fi
+
+          if release=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish 2>/dev/null); then
+            if ! jq -e --arg commit "$RELEASE_COMMIT" --arg tagged "$public_commit" \
+              '.isDraft and ($tagged == $commit or .targetCommitish == $commit)' <<< "$release" >/dev/null; then
+              echo "Release $tag already exists and is not a draft for this commit." >&2
+              exit 1
+            fi
+          else
+            release=''
+          fi
+
+          if [[ -z "$build_commit" ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/tags/$build_tag" -f sha="$RELEASE_COMMIT" >/dev/null
+          fi
+          if [[ -z "$public_commit" ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/tags/$tag" -f sha="$RELEASE_COMMIT" >/dev/null
+          fi
+          if [[ -z "$release" ]]; then
+            gh release create "$tag" --verify-tag --draft --target "$RELEASE_COMMIT" \
+              --title "Cortex $VERSION_NAME" --notes "Cortex $VERSION_NAME" --repo "$GITHUB_REPOSITORY"
+          fi
+          gh release upload "$tag" "signed/$apk" "$manifest" --clobber --repo "$GITHUB_REPOSITORY"
+          gh release edit "$tag" --draft=false --latest --repo "$GITHUB_REPOSITORY"
