@@ -12,9 +12,12 @@ import android.os.SystemClock;
 import app.cortex.android.PowerProfile;
 
 import java.util.Locale;
+import java.util.List;
+import java.util.Collections;
 import java.util.concurrent.TimeUnit;
 
 final class GuidanceController implements LocationListener {
+    record Maneuver(double along, String instruction) {}
     private static final long MAX_FIX_AGE = TimeUnit.SECONDS.toNanos(10);
     private static final String[] DIRECTIONS = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
 
@@ -37,6 +40,7 @@ final class GuidanceController implements LocationListener {
     private GuidanceGeometry.Position current;
     private GuidanceGeometry.Position aim;
     private GuidanceGeometry.Route route;
+    private List<Maneuver> maneuvers = Collections.emptyList();
 
     GuidanceController(Context context, Runnable changed) {
         this.context = context;
@@ -60,6 +64,7 @@ final class GuidanceController implements LocationListener {
         this.name = name;
         this.target = destination;
         this.route = route;
+        maneuvers = Collections.emptyList();
         status = "Waiting for a GPS fix…";
         current = null;
         aim = null;
@@ -69,6 +74,10 @@ final class GuidanceController implements LocationListener {
         onRouteSamples = 0;
         progress = -1;
         attemptLocation();
+    }
+
+    void setManeuvers(List<Maneuver> steps) {
+        maneuvers = steps;
     }
 
     void stop() {
@@ -195,6 +204,13 @@ final class GuidanceController implements LocationListener {
         } else {
             aim = match.ahead();
             status = distance(match.remaining()) + " along route · " + direction(current, aim);
+            for (Maneuver step : maneuvers) {
+                double until = step.along() - match.along();
+                if (until >= 0 && until <= 80) {
+                    status += "\nIn " + distance(until) + " · " + step.instruction();
+                    break;
+                }
+            }
         }
     }
 

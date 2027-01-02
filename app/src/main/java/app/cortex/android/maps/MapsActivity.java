@@ -678,6 +678,8 @@ public final class MapsActivity extends Activity {
             guidanceStatus.setText("Route to " + details.getString(OfflineRoutingActivity.TARGET_NAME) + "\n"
                 + routeDistance(details.getDouble(OfflineRoutingActivity.DISTANCE)) + " · "
                 + details.getString(OfflineRoutingActivity.PROFILE) + " · " + details.getString(OfflineRoutingActivity.PACK)
+                + (details.containsKey(OfflineRoutingActivity.DURATION) ? " · "
+                    + (details.getLong(OfflineRoutingActivity.DURATION) + 59) / 60 + " min" : "")
                 + "\nGPS snap " + routeDistance(details.getDouble(OfflineRoutingActivity.ORIGIN_SNAP))
                 + " · Destination snap " + routeDistance(details.getDouble(OfflineRoutingActivity.DESTINATION_SNAP)));
         }
@@ -774,7 +776,31 @@ public final class MapsActivity extends Activity {
             GuidanceGeometry.Route route = calculatedPreview.route();
             startGuidance(calculatedPreview.result().getString(OfflineRoutingActivity.TARGET_NAME),
                 route.destination(), 0, false, route, true);
+            guidance.setManeuvers(routeManeuvers(calculatedPreview));
         }
+    }
+
+    private static List<GuidanceController.Maneuver> routeManeuvers(CalculatedPreview preview) {
+        int[] indices = preview.result().getIntArray(OfflineRoutingActivity.MANEUVER_INDICES);
+        String[] text = preview.result().getStringArray(OfflineRoutingActivity.MANEUVER_TEXT);
+        List<GuidanceController.Maneuver> result = new java.util.ArrayList<>();
+        if (indices == null || text == null || indices.length != text.length) {
+            return result;
+        }
+        List<GuidanceGeometry.Position> points = preview.route().paths().get(0);
+        double distance = 0;
+        int point = 0;
+        for (int index = 0; index < indices.length; index++) {
+            if (indices[index] < point || indices[index] >= points.size()) {
+                return Collections.emptyList();
+            }
+            while (point < indices[index]) {
+                distance += GuidanceGeometry.distance(points.get(point), points.get(point + 1));
+                point++;
+            }
+            result.add(new GuidanceController.Maneuver(distance, text[index]));
+        }
+        return result;
     }
 
     private boolean canGuideToPin() {

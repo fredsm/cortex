@@ -12,30 +12,41 @@ import android.text.TextWatcher;
 import android.view.View;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.Spinner;
 import android.widget.TextView;
 
+import java.io.IOException;
+import java.net.URI;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 public final class OfflineSearchActivity extends Activity {
     static final String NAME = "destination_name";
     static final String GUIDE = "start_guidance";
     static final String ROUTE = "calculate_offline_route";
+    private static final ExecutorService SEARCH_IO = Executors.newFixedThreadPool(2);
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable update = this::search;
     private EditText input;
     private Spinner scope;
     private ListView results;
     private TextView empty;
+    private Button remote;
+    private Future<?> running;
+    private long revision;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        LinearLayout content = CollectionsActivity.page(this, "Offline search");
+        LinearLayout content = CollectionsActivity.page(this, "Map search");
         input = new EditText(this);
         input.setSingleLine(true);
         input.setHint("Name, group, address, or lat, lon");
@@ -45,11 +56,15 @@ public final class OfflineSearchActivity extends Activity {
         scope = new Spinner(this);
         scope.setContentDescription("Search scope");
         ArrayAdapter<String> scopes = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
-            new String[]{"All saved locations", "Saved places", "Waypoints"});
+            new String[]{"All local sources", "Saved places", "Waypoints", "Map data"});
         scopes.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         scope.setAdapter(scopes);
         scope.setSelection(state == null ? 0 : state.getInt("scope"));
         content.addView(scope);
+        LinearLayout actions = new LinearLayout(this);
+        content.addView(actions);
+        CollectionsActivity.button(actions, "Data sources", () -> startActivity(new Intent(this, MapSourcesActivity.class)));
+        remote = CollectionsActivity.button(actions, "Search remote", this::searchRemote);
         empty = CollectionsActivity.label(this, "", 15);
         content.addView(empty);
         results = new ListView(this);
@@ -63,30 +78,105 @@ public final class OfflineSearchActivity extends Activity {
             @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) { schedule(); }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
-        search();
     }
 
     private void schedule() {
+        invalidate();
         handler.removeCallbacks(update);
         handler.postDelayed(update, 150);
     }
 
     private void search() {
+        doSearch(null);
+    }
+
+    private void searchRemote() {
+        String address = new MapProviders(this).search();
+        if (address.isEmpty()) {
+            showStatus("Set a Callisto search endpoint in Data sources.");
+            return;
+        }
+        try {
+            doSearch(RemoteMaps.endpoint(address));
+        } catch (IllegalArgumentException invalid) {
+            showStatus(invalid.getMessage());
+        }
+    }
+
+    private void doSearch(URI endpoint) {
+        invalidate();
+        handler.removeCallbacks(update);
+        long generation = revision;
         String query = input.getText().toString().trim();
         int filter = scope.getSelectedItemPosition();
-        List<MapStore.SearchResult> items = MapStore.get(this).search(query, filter);
-        MapStore.SearchResult coordinates = filter == 0 ? coordinates(query) : null;
-        if (coordinates != null) {
-            items.add(0, coordinates);
+        MapStore.SearchResult coordinate = coordinates(query);
+        List<MapStore.SearchResult> saved = filter == 3 ? new ArrayList<>() : MapStore.get(this).search(query, filter);
+        if (coordinate != null && filter == 0) {
+            saved.add(0, coordinate);
         }
+        boolean geographic = (filter == 0 || filter == 3) && !query.isEmpty() && coordinate == null;
+        remote.setEnabled(geographic && endpoint == null);
+        publish(saved, geographic ? endpoint == null ? "Searching local indexes…" : "Searching remote provider…" : "");
+        if (!geographic) {
+            return;
+        }
+        var context = getApplicationContext();
+        running = SEARCH_IO.submit(() -> {
+            LinkedHashSet<MapStore.SearchResult> matches = new LinkedHashSet<>(saved);
+            String notice = "";
+            try {
+                SearchIndexes.Results indexes = SearchIndexes.search(context, query);
+                matches.addAll(indexes.hits());
+                if (indexes.damaged()) {
+                    notice = "A GSI2 index could not be read.";
+                } else if (indexes.incomplete()) {
+                    notice = "Search limit reached. Refine the query or remove unused indexes.";
+                }
+            } catch (IOException failure) {
+                notice = "Cortex could not read the local search indexes.";
+            }
+            if (endpoint != null && !Thread.currentThread().isInterrupted()) {
+                try {
+                    for (RemoteMaps.Hit hit : RemoteMaps.search(endpoint, query)) {
+                        String detail = hit.detail().isEmpty() ? "Remote result" : "Remote · " + hit.detail();
+                        matches.add(new MapStore.SearchResult(hit.name(), hit.latitude(), hit.longitude(), detail, 0));
+                    }
+                } catch (IOException failure) {
+                    notice = failure.getMessage() == null ? "The remote search failed." : failure.getMessage();
+                }
+            }
+            String status = notice;
+            handler.post(() -> {
+                if (generation == revision && !isDestroyed()) {
+                    running = null;
+                    remote.setEnabled(true);
+                    publish(new ArrayList<>(matches), status);
+                }
+            });
+        });
+    }
+
+    private void invalidate() {
+        revision++;
+        if (running != null) {
+            running.cancel(true);
+            running = null;
+        }
+    }
+
+    private void publish(List<MapStore.SearchResult> items, String status) {
         List<String> labels = new ArrayList<>();
         for (MapStore.SearchResult item : items) {
             labels.add(item.name() + "\n" + item.detail());
         }
         results.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, labels));
         results.setOnItemClickListener((parent, view, position, id) -> choose(items.get(position)));
-        empty.setText("No local matches.");
-        empty.setVisibility(items.isEmpty() ? View.VISIBLE : View.GONE);
+        showStatus(status.isEmpty() && items.isEmpty() ? "No matches." : status);
+    }
+
+    private void showStatus(String status) {
+        empty.setText(status);
+        empty.setVisibility(status.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
     private static MapStore.SearchResult coordinates(String query) {
@@ -110,7 +200,7 @@ public final class OfflineSearchActivity extends Activity {
     private void choose(MapStore.SearchResult item) {
         String coordinates = String.format(Locale.US, "%.6f, %.6f", item.latitude(), item.longitude());
         new AlertDialog.Builder(this).setTitle(item.name()).setMessage(item.detail() + "\n" + coordinates)
-            .setPositiveButton("Route offline", (dialog, button) -> returnResult(item, false, true))
+            .setPositiveButton("Plan route", (dialog, button) -> returnResult(item, false, true))
             .setNeutralButton("Show on map", (dialog, button) -> returnResult(item, false, false))
             .setNegativeButton("Guide directly", (dialog, button) -> returnResult(item, true, false)).show();
     }
@@ -132,8 +222,14 @@ public final class OfflineSearchActivity extends Activity {
         state.putInt("scope", scope.getSelectedItemPosition());
     }
 
-    @Override protected void onDestroy() {
+    @Override protected void onResume() {
+        super.onResume();
+        search();
+    }
+
+    @Override protected void onPause() {
         handler.removeCallbacks(update);
-        super.onDestroy();
+        invalidate();
+        super.onPause();
     }
 }

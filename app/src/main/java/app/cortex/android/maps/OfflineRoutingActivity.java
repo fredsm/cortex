@@ -16,6 +16,7 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.format.Formatter;
 import android.view.View;
+import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -24,6 +25,7 @@ import android.widget.Spinner;
 import android.widget.TextView;
 
 import java.io.IOException;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -40,6 +42,9 @@ public final class OfflineRoutingActivity extends Activity implements LocationLi
     static final String DISTANCE = "route_distance";
     static final String ORIGIN_SNAP = "route_origin_snap";
     static final String DESTINATION_SNAP = "route_destination_snap";
+    static final String DURATION = "route_duration";
+    static final String MANEUVER_INDICES = "route_maneuver_indices";
+    static final String MANEUVER_TEXT = "route_maneuver_text";
     private static final int IMPORT_PACK = 1;
     private static final int LOCATION_PERMISSION = 2;
     private static final long GPS_TIMEOUT_MILLIS = 40_000;
@@ -53,6 +58,7 @@ public final class OfflineRoutingActivity extends Activity implements LocationLi
     private GuidanceGeometry.Position destination;
     private String destinationName;
     private Spinner profiles;
+    private Spinner source;
     private CheckBox avoidHighways;
     private TextView status;
     private TextView inventory;
@@ -78,9 +84,20 @@ public final class OfflineRoutingActivity extends Activity implements LocationLi
             destination = new GuidanceGeometry.Position(getIntent().getDoubleExtra(CollectionsActivity.LATITUDE, 0),
                 getIntent().getDoubleExtra(CollectionsActivity.LONGITUDE, 0));
         }
-        LinearLayout content = CollectionsActivity.page(this, destination == null ? "Routing packs" : "Offline route");
+        LinearLayout content = CollectionsActivity.page(this, destination == null ? "Routing packs" : "Plan route");
         if (destination != null) {
             content.addView(CollectionsActivity.label(this, "To " + destinationName, 18));
+            source = new Spinner(this);
+            source.setContentDescription("Routing source");
+            List<String> engines = new ArrayList<>();
+            for (MapProviders.Source option : MapProviders.Source.values()) {
+                engines.add(option.label);
+            }
+            ArrayAdapter<String> available = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, engines);
+            available.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+            source.setAdapter(available);
+            source.setSelection(state == null ? 0 : state.getInt("source"));
+            content.addView(source);
             profiles = new Spinner(this);
             profiles.setContentDescription("Travel profile");
             List<String> names = new ArrayList<>();
@@ -104,6 +121,7 @@ public final class OfflineRoutingActivity extends Activity implements LocationLi
         content.addView(inventory);
         importButton = CollectionsActivity.button(content, "Import RG2 pack", this::pickPack);
         manageButton = CollectionsActivity.button(content, "Manage routing packs", this::managePacks);
+        CollectionsActivity.button(content, "Data sources", () -> startActivity(new Intent(this, MapSourcesActivity.class)));
         cancelButton = CollectionsActivity.button(content, "Cancel operation", () -> {
             cancelOperation();
             status.setText("Cancelled.");
@@ -111,17 +129,23 @@ public final class OfflineRoutingActivity extends Activity implements LocationLi
         status = CollectionsActivity.label(this, "", 15);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         content.addView(status);
+        if (source != null) {
+            source.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+                @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) { refreshControls(); }
+                @Override public void onNothingSelected(AdapterView<?> parent) {}
+            });
+        }
         refreshPacks();
     }
 
     private void refreshPacks() {
         execute("Checking routing packs…", packs::list, results -> {
             updateCount(results);
-            status.setText(results.isEmpty() ? "Import a regional Callisto RG2 pack covering your trip." : "");
+            status.setText(results.isEmpty() ? "Import an RG2 pack for offline routing." : "");
         });
     }
 
-    private void updateCount(List<RoutingPacks.Pack> results) {
+    private void updateCount(List<RegionalMapFiles.Pack> results) {
         packCount = results.size();
         inventoryReady = true;
         inventory.setText(packCount + (packCount == 1 ? " routing pack installed" : " routing packs installed"));
@@ -143,11 +167,11 @@ public final class OfflineRoutingActivity extends Activity implements LocationLi
             status.setText("");
             String[] options = new String[items.size()];
             for (int i = 0; i < options.length; i++) {
-                RoutingPacks.Pack pack = items.get(i);
+                RegionalMapFiles.Pack pack = items.get(i);
                 options[i] = pack.name() + " · " + Formatter.formatFileSize(this, pack.file().length());
             }
             new AlertDialog.Builder(this).setTitle("Routing packs").setItems(options, (dialog, index) -> {
-                RoutingPacks.Pack pack = items.get(index);
+                RegionalMapFiles.Pack pack = items.get(index);
                 new AlertDialog.Builder(this).setTitle("Remove routing pack?").setMessage(pack.name())
                     .setNegativeButton("Cancel", null).setPositiveButton("Remove", (confirm, choice) -> execute(
                         "Removing routing pack…", () -> {
@@ -162,6 +186,9 @@ public final class OfflineRoutingActivity extends Activity implements LocationLi
     }
 
     private void calculate() {
+        if (source() != MapProviders.Source.RG2 && remoteEndpoint() == null) {
+            return;
+        }
         if (!TrackRecorder.hasPreciseLocation(this)) {
             requestedFix = true;
             requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION},
@@ -204,16 +231,55 @@ public final class OfflineRoutingActivity extends Activity implements LocationLi
         boolean avoid = avoidHighways.isChecked();
         getPreferences(MODE_PRIVATE).edit().putInt(PROFILE, profile.ordinal()).putBoolean("avoid_highways", avoid).apply();
         GuidanceGeometry.Position start = new GuidanceGeometry.Position(fix.getLatitude(), fix.getLongitude());
+        MapProviders.Source selected = source();
+        if (selected != MapProviders.Source.RG2) {
+            URI endpoint = remoteEndpoint();
+            if (endpoint != null) {
+                execute("Calculating with " + selected.label + "…",
+                    () -> RemoteMaps.route(endpoint, selected.protocol(), start, destination, profile, avoid), route ->
+                        returnRoute(selected.label, profile, route.coordinates(), route.distance(), route.originSnap(),
+                            route.destinationSnap(), route));
+            }
+            return;
+        }
         execute("Calculating route offline…", () -> packs.route(start, destination, profile, avoid), route -> {
             Rg2Graph.Result result = route.result();
-            setResult(RESULT_OK, new Intent().putExtra(TARGET_NAME, destinationName)
-                .putExtra(CollectionsActivity.LATITUDE, destination.latitude())
-                .putExtra(CollectionsActivity.LONGITUDE, destination.longitude())
-                .putExtra(COORDINATES, result.coordinates()).putExtra(PACK, route.pack()).putExtra(PROFILE, profile.label)
-                .putExtra(DISTANCE, result.distance()).putExtra(ORIGIN_SNAP, result.originSnap())
-                .putExtra(DESTINATION_SNAP, result.destinationSnap()));
-            finish();
+            returnRoute(route.pack(), profile, result.coordinates(), result.distance(), result.originSnap(),
+                result.destinationSnap(), null);
         });
+    }
+
+    private void returnRoute(String name, Rg2Graph.Profile profile, int[] coordinates, double distance,
+                             double originSnap, double destinationSnap, RemoteMaps.Route remote) {
+        Intent result = new Intent().putExtra(TARGET_NAME, destinationName)
+            .putExtra(CollectionsActivity.LATITUDE, destination.latitude())
+            .putExtra(CollectionsActivity.LONGITUDE, destination.longitude())
+            .putExtra(COORDINATES, coordinates).putExtra(PACK, name).putExtra(PROFILE, profile.label)
+            .putExtra(DISTANCE, distance).putExtra(ORIGIN_SNAP, originSnap).putExtra(DESTINATION_SNAP, destinationSnap);
+        if (remote != null) {
+            result.putExtra(DURATION, remote.seconds()).putExtra(MANEUVER_INDICES, remote.indices())
+                .putExtra(MANEUVER_TEXT, remote.instructions());
+        }
+        setResult(RESULT_OK, result);
+        finish();
+    }
+
+    private MapProviders.Source source() {
+        int selected = source == null ? 0 : Math.max(0, source.getSelectedItemPosition());
+        return MapProviders.Source.values()[selected];
+    }
+
+    private URI remoteEndpoint() {
+        try {
+            URI endpoint = new MapProviders(this).routing(source());
+            if (endpoint == null) {
+                status.setText("Set the " + source().label + " endpoint in Data sources.");
+            }
+            return endpoint;
+        } catch (IllegalArgumentException invalid) {
+            status.setText(invalid.getMessage());
+            return null;
+        }
     }
 
     @Override public void onProviderDisabled(String provider) {
@@ -295,7 +361,10 @@ public final class OfflineRoutingActivity extends Activity implements LocationLi
         manageButton.setEnabled(!busy && packCount > 0);
         cancelButton.setVisibility(busy ? View.VISIBLE : View.GONE);
         if (calculateButton != null) {
-            calculateButton.setEnabled(!busy && packCount > 0);
+            boolean remote = source() != MapProviders.Source.RG2;
+            calculateButton.setEnabled(!busy && (remote || packCount > 0));
+            calculateButton.setText(remote ? "Send GPS and calculate" : "Calculate from GPS");
+            source.setEnabled(!busy);
             profiles.setEnabled(!busy);
             avoidHighways.setEnabled(!busy);
         }
@@ -343,6 +412,7 @@ public final class OfflineRoutingActivity extends Activity implements LocationLi
         state.putBoolean("requested_fix", requestedFix);
         if (profiles != null) {
             state.putInt(PROFILE, profiles.getSelectedItemPosition());
+            state.putInt("source", source.getSelectedItemPosition());
             state.putBoolean("avoid_highways", avoidHighways.isChecked());
         }
     }
