@@ -1,14 +1,23 @@
 name: Android Release APK
+run-name: Cortex ${{ inputs.version_name }} (code ${{ inputs.version_code }})
 
 on:
-  push:
-    tags: ['apk-v*']
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Release version, for example 0.1.8'
+        required: true
+        type: string
+      version_code:
+        description: 'Android version code, for example 10'
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: android-release-apk-${{ github.ref }}
+  group: android-release-apk-${{ github.ref }}-${{ inputs.version_name }}
   cancel-in-progress: false
 
 jobs:
@@ -21,31 +30,36 @@ jobs:
       version-name: ${{ steps.version.outputs.name }}
       version-code: ${{ steps.version.outputs.code }}
     steps:
-      - name: Read release version from the tag
+      - name: Validate release inputs
         id: version
+        env:
+          VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_CODE: ${{ inputs.version_code }}
         shell: bash
         run: |
-          if [[ ! "$GITHUB_REF_NAME" =~ ^apk-v([0-9]+\.[0-9]+\.[0-9]+)-([1-9][0-9]{0,8})$ ]]; then
-            echo 'Use a tag such as apk-v0.1.4-6.' >&2
+          if [[ "$GITHUB_REF" != refs/heads/dev ]]; then
+            echo 'Select the dev branch in Run workflow.' >&2
             exit 1
           fi
-          version_name="${BASH_REMATCH[1]}"
-          version_code="${BASH_REMATCH[2]}"
+          if [[ ! "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$VERSION_CODE" =~ ^[1-9][0-9]{0,8}$ ]]; then
+            echo 'Use a version such as 0.1.8 and a positive integer code such as 10.' >&2
+            exit 1
+          fi
           latest_code=$(curl --fail --silent --show-error --location --retry 3 --max-time 30 \
-            'https://github.com/fredsm/cortex/releases/latest/download/cortex-update.json' \
+            "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/cortex-update.json" \
             | jq -er 'select(.applicationId == "app.cortex.android") | .versionCode | select(type == "number" and . >= 1 and (. == floor))')
-          if (( version_code <= latest_code )); then
+          if (( VERSION_CODE <= latest_code )); then
             echo "Choose a version code above the published version code $latest_code." >&2
             exit 1
           fi
-          if git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/v$version_name" >/dev/null; then
-            echo "Release tag v$version_name already exists. Choose a new version name." >&2
-            exit 1
-          elif [[ $? -ne 2 ]]; then
-            echo "Could not verify whether release tag v$version_name already exists." >&2
-            exit 1
-          fi
-          printf 'name=%s\ncode=%s\n' "$version_name" "$version_code" >> "$GITHUB_OUTPUT"
+          for tag in "apk-v$VERSION_NAME-$VERSION_CODE" "v$VERSION_NAME"; do
+            existing=$(git ls-remote --refs --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$tag")
+            if [[ -n "$existing" && "${existing%%$'\t'*}" != "$GITHUB_SHA" ]]; then
+              echo "Tag $tag points to another commit. Choose a new version." >&2
+              exit 1
+            fi
+          done
+          printf 'name=%s\ncode=%s\n' "$VERSION_NAME" "$VERSION_CODE" >> "$GITHUB_OUTPUT"
 
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -193,12 +207,13 @@ jobs:
           name: cortex-signed-${{ needs.build.outputs.version-name }}-${{ needs.build.outputs.version-code }}
           path: signed
 
-      - name: Publish the APK and update manifest as latest
+      - name: Create release tags and publish the APK and manifest
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           tag="v$VERSION_NAME"
+          build_tag="apk-v$VERSION_NAME-$VERSION_CODE"
           apk="cortex-$VERSION_NAME.apk"
           manifest=signed/cortex-update.json
           checksum=$(sha256sum "signed/$apk" | cut -d ' ' -f 1)
@@ -217,14 +232,41 @@ jobs:
             exit 1
           fi
 
-          if release=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish); then
-            if ! jq -e --arg commit "$RELEASE_COMMIT" '.isDraft and .targetCommitish == $commit' <<< "$release" >/dev/null; then
+          repository_url="https://github.com/$GITHUB_REPOSITORY.git"
+          tag_commit() {
+            local entry
+            entry=$(git ls-remote --refs --tags "$repository_url" "refs/tags/$1") || return
+            printf '%s' "${entry%%$'\t'*}"
+          }
+          build_commit=$(tag_commit "$build_tag")
+          public_commit=$(tag_commit "$tag")
+          if [[ -n "$build_commit" && "$build_commit" != "$RELEASE_COMMIT" ]] ||
+             [[ -n "$public_commit" && "$public_commit" != "$RELEASE_COMMIT" ]]; then
+            echo 'A release tag already points to a different commit.' >&2
+            exit 1
+          fi
+
+          if release=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish 2>/dev/null); then
+            if ! jq -e --arg commit "$RELEASE_COMMIT" --arg tagged "$public_commit" \
+              '.isDraft and ($tagged == $commit or .targetCommitish == $commit)' <<< "$release" >/dev/null; then
               echo "Release $tag already exists and is not a draft for this commit." >&2
               exit 1
             fi
-            gh release upload "$tag" "signed/$apk" "$manifest" --clobber --repo "$GITHUB_REPOSITORY"
-            gh release edit "$tag" --draft=false --latest --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$tag" "signed/$apk" "$manifest" --target "$RELEASE_COMMIT" \
-              --title "Cortex $VERSION_NAME" --notes "Cortex $VERSION_NAME" --latest --repo "$GITHUB_REPOSITORY"
+            release=''
           fi
+
+          if [[ -z "$build_commit" ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/tags/$build_tag" -f sha="$RELEASE_COMMIT" >/dev/null
+          fi
+          if [[ -z "$public_commit" ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/tags/$tag" -f sha="$RELEASE_COMMIT" >/dev/null
+          fi
+          if [[ -z "$release" ]]; then
+            gh release create "$tag" --verify-tag --draft --target "$RELEASE_COMMIT" \
+              --title "Cortex $VERSION_NAME" --notes "Cortex $VERSION_NAME" --repo "$GITHUB_REPOSITORY"
+          fi
+          gh release upload "$tag" "signed/$apk" "$manifest" --clobber --repo "$GITHUB_REPOSITORY"
+          gh release edit "$tag" --draft=false --latest --repo "$GITHUB_REPOSITORY"

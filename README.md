@@ -38,16 +38,9 @@ Use `dev` for ongoing development. [Android CI](.github/workflows/android-ci.yml
 
 ## Prepare release files with GitHub Actions
 
-Continue development on `dev`. A release starts when the owner chooses a build and pushes its release-build tag.
+Continue development on `dev`. Open **Actions → Android Release APK → Run workflow**, select **dev**, and enter the release version and Android version code. For example, use `0.1.8` and `10`. The code must exceed the published update's code.
 
-Push a release-build tag from the commit to build. The last number is the Android version code and must be higher than the published update's code.
-
-```powershell
-git tag apk-v0.1.8-10
-git push origin refs/tags/apk-v0.1.8-10
-```
-
-The [Android Release APK workflow](.github/workflows/android-release-apk.yml) builds and lints the release before asking for approval through the `android-release-signing` environment. After approval, the workflow signs the APK, generates `cortex-update.json`, and checks that the manifest matches the APK. It publishes both files as the latest GitHub release under the public tag (for example, `v0.1.8`) at the same commit as the build tag.
+The [Android Release APK workflow](.github/workflows/android-release-apk.yml) builds and lints the selected commit, uses the `android-release-signing` environment to sign the APK, and verifies `cortex-update.json` against the signed file. Signing currently runs without a reviewer step. The workflow creates both tags itself (for example, `apk-v0.1.8-10` and `v0.1.8`) at the commit that was built, then publishes the APK and manifest as the latest GitHub release.
 
 **App Updates** reads the latest published manifest. For an ADB install, download the signed APK from the release page. The workflow also keeps both files in the signed Actions artifact for 14 days.
 
