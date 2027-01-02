@@ -38,9 +38,7 @@ import app.cortex.android.CortexStorage;
 
 import java.io.File;
 import java.io.IOException;
-import java.text.DateFormat;
 import java.util.Collections;
-import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -51,6 +49,7 @@ public final class MapsActivity extends Activity {
     private static final int LOCATION_PERMISSION = 2;
     private static final int NOTIFICATION_PERMISSION = 3;
     private static final int CAR_FINDER = 4;
+    private static final int COLLECTIONS = 5;
     private static final int[] PLAYBACK_SPEEDS = {1, 5, 10, 25};
     private static final int SEEK_STEPS = 1_000;
     private static final ExecutorService ARCHIVE_IO = Executors.newSingleThreadExecutor();
@@ -85,7 +84,8 @@ public final class MapsActivity extends Activity {
     private int playheadIndex;
     private boolean started;
     private boolean resumed;
-    private LatLng pendingParking;
+    private LatLng pendingFocus;
+    private long waypointGroup;
     private android.net.Uri pendingArchive;
 
     @Override protected void onCreate(Bundle state) {
@@ -121,6 +121,7 @@ public final class MapsActivity extends Activity {
         selectedTrack = state == null ? 0 : state.getLong("selected_track");
         playbackSpeed = state == null ? 10 : state.getInt("playback_speed", 10);
         centered = state != null && state.getBoolean("map_centered");
+        waypointGroup = state == null ? 0 : state.getLong("waypoint_group");
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -167,7 +168,7 @@ public final class MapsActivity extends Activity {
                 nameWaypoint(map.getCameraPosition().target);
             }
         });
-        button(tools, "Waypoints", this::showWaypoints);
+        button(tools, "Waypoints", () -> openCollections(false));
         recordButton = button(tools, "Record GPS", this::toggleRecording);
         button(tools, "Tracks", this::showTracks);
         LinearLayout gpsTools = row(content);
@@ -177,6 +178,9 @@ public final class MapsActivity extends Activity {
             new Intent(this, GpsToolsActivity.class).putExtra(GpsToolsActivity.CAR_MODE, true), CAR_FINDER));
         pauseRecordingButton = button(gpsTools, "Pause GPS", () -> TrackRecorder.togglePause(this));
         pauseRecordingButton.setVisibility(View.GONE);
+        LinearLayout dataTools = row(content);
+        button(dataTools, "Saved places", () -> openCollections(true));
+        button(dataTools, "GPX files", () -> startActivity(new Intent(this, GpxExchangeActivity.class)));
         trackStatus = label("Long-press the map to save a waypoint.", 13);
         content.addView(trackStatus);
 
@@ -231,10 +235,27 @@ public final class MapsActivity extends Activity {
             } else {
                 readArchive(data.getData());
             }
-        } else if (request == CAR_FINDER && result == RESULT_OK && data != null) {
-            pendingParking = new LatLng(data.getDoubleExtra("latitude", 0), data.getDoubleExtra("longitude", 0));
-            focusParking();
+        } else if ((request == CAR_FINDER || request == COLLECTIONS) && result == RESULT_OK && data != null) {
+            if (data.hasExtra(CollectionsActivity.MAP_GROUP)) {
+                waypointGroup = data.getLongExtra(CollectionsActivity.MAP_GROUP, 0);
+            }
+            if (data.hasExtra(CollectionsActivity.LATITUDE) && data.hasExtra(CollectionsActivity.LONGITUDE)) {
+                pendingFocus = new LatLng(data.getDoubleExtra(CollectionsActivity.LATITUDE, 0),
+                    data.getDoubleExtra(CollectionsActivity.LONGITUDE, 0));
+                focusPendingLocation();
+            }
         }
+    }
+
+    private void openCollections(boolean places) {
+        Intent intent = new Intent(this, CollectionsActivity.class).putExtra(CollectionsActivity.SAVED_PLACES, places)
+            .putExtra(CollectionsActivity.MAP_GROUP, waypointGroup);
+        if (map != null) {
+            LatLng point = map.getCameraPosition().target;
+            intent.putExtra(CollectionsActivity.LATITUDE, point.getLatitude())
+                .putExtra(CollectionsActivity.LONGITUDE, point.getLongitude());
+        }
+        startActivityForResult(intent, COLLECTIONS);
     }
 
     private void readArchive(android.net.Uri uri) {
@@ -354,25 +375,25 @@ public final class MapsActivity extends Activity {
         try {
             map.setStyle(MapStyle.build(archive), style -> {
                 mapStatus.setText(mapStatusText());
-                MapStyle.waypoints(style, store.waypoints());
+                displayCollections(style);
                 MapStyle.parking(style, store.parking());
                 renderRoute(style);
                 if (focusArchive && archive != null) {
                     center(archive.center(), archive.zoom());
                     centered = true;
                 }
-                focusParking();
+                focusPendingLocation();
             });
         } catch (JSONException unsupported) {
             mapStatus.setText("Cortex could not style this PMTiles archive.");
         }
     }
 
-    private void focusParking() {
-        if (pendingParking != null && map != null) {
-            center(pendingParking, 16);
+    private void focusPendingLocation() {
+        if (pendingFocus != null && map != null) {
+            center(pendingFocus, 16);
             if (!importing) {
-                pendingParking = null;
+                pendingFocus = null;
             }
         }
     }
@@ -381,44 +402,40 @@ public final class MapsActivity extends Activity {
         EditText name = new EditText(this);
         name.setSingleLine(true);
         name.setHint("Waypoint name");
-        new AlertDialog.Builder(this).setTitle("Save waypoint").setView(name).setNegativeButton("Cancel", null)
+        name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(120)});
+        LinearLayout fields = new LinearLayout(this);
+        fields.setOrientation(LinearLayout.VERTICAL);
+        fields.setPadding(dp(18), 0, dp(18), 0);
+        fields.addView(name);
+        fields.addView(CollectionsActivity.label(this, "Waypoint group", 14));
+        List<MapStore.Group> groups = store.groups();
+        var picker = CollectionsActivity.groupPicker(this, groups, waypointGroup == 0 ? MapStore.DEFAULT_GROUP : waypointGroup);
+        fields.addView(picker);
+        new AlertDialog.Builder(this).setTitle("Save waypoint").setView(fields).setNegativeButton("Cancel", null)
             .setPositiveButton("Save", (dialog, which) -> {
                 String value = name.getText().toString().trim();
-                store.saveWaypoint(value.isEmpty() ? "Waypoint" : value, position.getLatitude(), position.getLongitude());
-                updateWaypoints();
+                long group = groups.get(picker.getSelectedItemPosition()).id();
+                try {
+                    store.saveWaypoint(new MapStore.Waypoint(0, group, value.isEmpty() ? "Waypoint" : value,
+                        position.getLatitude(), position.getLongitude(), System.currentTimeMillis(), null, ""));
+                    if (waypointGroup != 0) {
+                        waypointGroup = group;
+                    }
+                    if (map != null) {
+                        map.getStyle(this::displayCollections);
+                    }
+                } catch (SQLiteException error) {
+                    message("Cortex could not save this waypoint.");
+                }
             }).show();
     }
 
-    private void showWaypoints() {
-        List<MapStore.Waypoint> waypoints = store.waypoints();
-        if (waypoints.isEmpty()) {
-            message("Long-press the map or tap Save pin to create a waypoint.");
-            return;
+    private void displayCollections(Style style) {
+        if (waypointGroup != 0 && store.groups().stream().noneMatch(group -> group.id() == waypointGroup)) {
+            waypointGroup = 0;
         }
-        String[] names = new String[waypoints.size()];
-        for (int index = 0; index < names.length; index++) {
-            names[index] = waypoints.get(index).name();
-        }
-        new AlertDialog.Builder(this).setTitle("Saved waypoints").setItems(names, (dialog, index) -> {
-            MapStore.Waypoint waypoint = waypoints.get(index);
-            String position = String.format(Locale.US, "%.5f, %.5f", waypoint.latitude(), waypoint.longitude());
-            new AlertDialog.Builder(this).setTitle(waypoint.name()).setMessage(position)
-                .setPositiveButton("Show on map", (confirm, action) ->
-                    center(new LatLng(waypoint.latitude(), waypoint.longitude()), 15))
-                .setNeutralButton("Delete", (confirm, action) -> {
-                    new AlertDialog.Builder(this).setMessage("Delete this waypoint?")
-                        .setNegativeButton("Cancel", null).setPositiveButton("Delete", (remove, choice) -> {
-                            store.deleteWaypoint(waypoint.id());
-                            updateWaypoints();
-                        }).show();
-                }).setNegativeButton("Close", null).show();
-        }).setNegativeButton("Close", null).show();
-    }
-
-    private void updateWaypoints() {
-        if (map != null) {
-            map.getStyle(style -> MapStyle.waypoints(style, store.waypoints()));
-        }
+        MapStyle.waypoints(style, store.waypoints(waypointGroup));
+        MapStyle.places(style, store.places(false, ""));
     }
 
     private void toggleRecording() {
@@ -482,11 +499,10 @@ public final class MapsActivity extends Activity {
             message("No tracks saved yet.");
             return;
         }
-        DateFormat formatter = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT);
         String[] options = new String[tracks.size()];
         for (int index = 0; index < options.length; index++) {
             MapStore.Track track = tracks.get(index);
-            options[index] = formatter.format(new Date(track.started())) + " · " + track.points() + " fixes";
+            options[index] = track.title() + " · " + track.points() + " fixes";
         }
         new AlertDialog.Builder(this).setTitle("Recorded tracks").setItems(options, (dialog, index) -> {
             selectedTrack = tracks.get(index).id();
@@ -541,7 +557,7 @@ public final class MapsActivity extends Activity {
     private void setRoute(List<MapStore.Fix> points) {
         pausePlayback();
         route = points;
-        trackTimeline = new TrackTimeline(points);
+        trackTimeline = new TrackTimeline(points, selectedTrack != 0 && store.isImportedTrack(selectedTrack));
         playheadIndex = 0;
         playbackOffset = 0;
         displayedPlaybackPosition = 0;
@@ -731,7 +747,10 @@ public final class MapsActivity extends Activity {
         if (view != null) {
             view.onResume();
             if (map != null) {
-                map.getStyle(style -> MapStyle.parking(style, store.parking()));
+                map.getStyle(style -> {
+                    displayCollections(style);
+                    MapStyle.parking(style, store.parking());
+                });
             }
             updateView();
         }
@@ -780,5 +799,6 @@ public final class MapsActivity extends Activity {
         state.putLong("selected_track", selectedTrack);
         state.putInt("playback_speed", playbackSpeed);
         state.putBoolean("map_centered", centered);
+        state.putLong("waypoint_group", waypointGroup);
     }
 }

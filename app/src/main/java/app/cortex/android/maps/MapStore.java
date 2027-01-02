@@ -11,14 +11,31 @@ import android.database.sqlite.SQLiteOpenHelper;
 import app.cortex.android.CortexStorage;
 
 import java.io.File;
+import java.text.DateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 
 final class MapStore extends SQLiteOpenHelper {
+    static final long DEFAULT_GROUP = 1;
+    static final long UNKNOWN_TIME = Long.MIN_VALUE;
+
     record Fix(double latitude, double longitude, long time, Long elapsedMillis, boolean segmentStart,
                Float accuracy, Double altitude, Float speed) {}
-    record Waypoint(long id, String name, double latitude, double longitude) {}
-    record Track(long id, long started, int points) {}
+    record Waypoint(long id, long group, String name, double latitude, double longitude,
+                    long time, Double altitude, String description) {}
+    record Group(long id, String name, int points) {}
+    record Track(long id, long started, int points, String name, boolean imported) {
+        String title() {
+            if (!name.isEmpty()) {
+                return name;
+            }
+            return started == UNKNOWN_TIME ? "Undated track"
+                : DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(new Date(started));
+        }
+    }
+    record Place(long id, String name, double latitude, double longitude, String category,
+                 String address, String notes, boolean favorite) {}
     record Parking(double latitude, double longitude, long time, float accuracy) {}
 
     private static MapStore instance;
@@ -32,7 +49,7 @@ final class MapStore extends SQLiteOpenHelper {
     }
 
     private MapStore(Context context) {
-        super(context, new File(CortexStorage.maps(context), "Data/maps.db").getAbsolutePath(), null, 2);
+        super(context, new File(CortexStorage.maps(context), "Data/maps.db").getAbsolutePath(), null, 3);
         legacy = context.getDatabasePath("maps.db");
         setWriteAheadLoggingEnabled(true);
     }
@@ -58,6 +75,7 @@ final class MapStore extends SQLiteOpenHelper {
                 copyTable(source, db, "fixes");
             }
         }
+        addCollections(db);
     }
 
     @Override public void onOpen(SQLiteDatabase db) {
@@ -92,16 +110,90 @@ final class MapStore extends SQLiteOpenHelper {
             db.execSQL("ALTER TABLE fixes ADD COLUMN altitude REAL");
             db.execSQL("ALTER TABLE fixes ADD COLUMN speed REAL");
         }
+        if (oldVersion < 3) {
+            addCollections(db);
+        }
     }
 
-    void saveWaypoint(String name, double lat, double lon) {
-        ContentValues values = position(lat, lon);
-        values.put("name", name);
-        getWritableDatabase().insertOrThrow("waypoints", null, values);
+    private static void addCollections(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE waypoint_groups (id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE)");
+        db.execSQL("INSERT INTO waypoint_groups (id, name) VALUES (1, 'Default')");
+        // Existing rows use the default group without dropping or recreating their table.
+        db.execSQL("ALTER TABLE waypoints ADD COLUMN group_id INTEGER REFERENCES waypoint_groups(id)");
+        db.execSQL("ALTER TABLE waypoints ADD COLUMN recorded INTEGER");
+        db.execSQL("ALTER TABLE waypoints ADD COLUMN altitude REAL");
+        db.execSQL("ALTER TABLE waypoints ADD COLUMN description TEXT NOT NULL DEFAULT ''");
+        db.execSQL("UPDATE waypoints SET group_id=1");
+        db.execSQL("CREATE INDEX waypoints_by_group ON waypoints (group_id)");
+        db.execSQL("ALTER TABLE tracks ADD COLUMN name TEXT NOT NULL DEFAULT ''");
+        db.execSQL("ALTER TABLE tracks ADD COLUMN imported INTEGER NOT NULL DEFAULT 0");
+        db.execSQL("CREATE TABLE saved_places (id INTEGER PRIMARY KEY, name TEXT NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, "
+            + "category TEXT NOT NULL, address TEXT NOT NULL, notes TEXT NOT NULL, favorite INTEGER NOT NULL)");
+    }
+
+    void saveWaypoint(Waypoint waypoint) {
+        if (waypoint.id() == 0) {
+            insertWaypoint(getWritableDatabase(), waypoint);
+        } else {
+            getWritableDatabase().update("waypoints", waypointValues(waypoint), "id=?", id(waypoint.id()));
+        }
+    }
+
+    private static void insertWaypoint(SQLiteDatabase db, Waypoint waypoint) {
+        db.insertOrThrow("waypoints", null, waypointValues(waypoint));
+    }
+
+    private static ContentValues waypointValues(Waypoint waypoint) {
+        ContentValues values = position(waypoint.latitude(), waypoint.longitude());
+        values.put("name", waypoint.name());
+        values.put("group_id", waypoint.group());
+        values.put("recorded", waypoint.time() == UNKNOWN_TIME ? null : waypoint.time());
+        values.put("altitude", waypoint.altitude());
+        values.put("description", waypoint.description());
+        return values;
     }
 
     void deleteWaypoint(long id) {
-        getWritableDatabase().delete("waypoints", "id=?", new String[]{Long.toString(id)});
+        getWritableDatabase().delete("waypoints", "id=?", id(id));
+    }
+
+    List<Group> groups() {
+        List<Group> result = new ArrayList<>();
+        try (Cursor rows = getReadableDatabase().rawQuery("SELECT g.id, g.name, COUNT(w.id) FROM waypoint_groups g "
+            + "LEFT JOIN waypoints w ON g.id=COALESCE(w.group_id, 1) GROUP BY g.id ORDER BY g.id<>1, g.name", null)) {
+            while (rows.moveToNext()) {
+                result.add(new Group(rows.getLong(0), rows.getString(1), rows.getInt(2)));
+            }
+        }
+        return result;
+    }
+
+    void saveGroup(long group, String name) {
+        ContentValues values = new ContentValues();
+        values.put("name", name);
+        SQLiteDatabase db = getWritableDatabase();
+        if (group == 0) {
+            db.insertOrThrow("waypoint_groups", null, values);
+        } else if (group != DEFAULT_GROUP) {
+            db.update("waypoint_groups", values, "id=?", id(group));
+        }
+    }
+
+    void deleteGroup(long group) {
+        if (group == DEFAULT_GROUP) {
+            return;
+        }
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            ContentValues values = new ContentValues();
+            values.put("group_id", DEFAULT_GROUP);
+            db.update("waypoints", values, "group_id=?", id(group));
+            db.delete("waypoint_groups", "id=?", id(group));
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
     }
 
     Parking parking() {
@@ -123,24 +215,38 @@ final class MapStore extends SQLiteOpenHelper {
         getWritableDatabase().delete("parking", null, null);
     }
 
-    List<Waypoint> waypoints() {
+    List<Waypoint> waypoints(long group) {
         List<Waypoint> result = new ArrayList<>();
-        try (Cursor rows = getReadableDatabase().rawQuery(
-            "SELECT id, name, lat, lon FROM waypoints ORDER BY name COLLATE NOCASE, id", null)) {
+        String filter = group == 0 ? "" : " WHERE COALESCE(group_id, 1)=CAST(? AS INTEGER)";
+        try (Cursor rows = getReadableDatabase().rawQuery("SELECT id, COALESCE(group_id, 1), name, lat, lon, "
+            + "recorded, altitude, description FROM waypoints" + filter + " ORDER BY name COLLATE NOCASE, id",
+            group == 0 ? null : id(group))) {
             while (rows.moveToNext()) {
-                result.add(new Waypoint(rows.getLong(0), rows.getString(1), rows.getDouble(2), rows.getDouble(3)));
+                result.add(new Waypoint(rows.getLong(0), rows.getLong(1), rows.getString(2), rows.getDouble(3),
+                    rows.getDouble(4), rows.isNull(5) ? UNKNOWN_TIME : rows.getLong(5),
+                    rows.isNull(6) ? null : rows.getDouble(6), rows.getString(7)));
             }
         }
         return result;
     }
 
     long createTrack() {
+        return insertTrack(getWritableDatabase(), System.currentTimeMillis(), "", false);
+    }
+
+    private static long insertTrack(SQLiteDatabase db, long started, String name, boolean imported) {
         ContentValues values = new ContentValues();
-        values.put("started", System.currentTimeMillis());
-        return getWritableDatabase().insertOrThrow("tracks", null, values);
+        values.put("started", started);
+        values.put("name", name);
+        values.put("imported", imported ? 1 : 0);
+        return db.insertOrThrow("tracks", null, values);
     }
 
     void appendFix(long track, Fix fix) {
+        insertFix(getWritableDatabase(), track, fix);
+    }
+
+    private static void insertFix(SQLiteDatabase db, long track, Fix fix) {
         ContentValues values = position(fix.latitude(), fix.longitude());
         values.put("track_id", track);
         values.put("recorded", fix.time());
@@ -149,7 +255,7 @@ final class MapStore extends SQLiteOpenHelper {
         values.put("accuracy", fix.accuracy());
         values.put("altitude", fix.altitude());
         values.put("speed", fix.speed());
-        getWritableDatabase().insertOrThrow("fixes", null, values);
+        db.insertOrThrow("fixes", null, values);
     }
 
     void deleteEmptyTrack(long id) {
@@ -159,14 +265,84 @@ final class MapStore extends SQLiteOpenHelper {
 
     List<Track> tracks() {
         List<Track> result = new ArrayList<>();
-        try (Cursor rows = getReadableDatabase().rawQuery("SELECT tracks.id, started, COUNT(fixes.id) "
+        try (Cursor rows = getReadableDatabase().rawQuery("SELECT tracks.id, started, COUNT(fixes.id), name, imported "
             + "FROM tracks JOIN fixes ON track_id=tracks.id GROUP BY tracks.id ORDER BY tracks.id DESC", null)) {
             while (rows.moveToNext()) {
-                result.add(new Track(rows.getLong(0), rows.getLong(1), rows.getInt(2)));
+                result.add(new Track(rows.getLong(0), rows.getLong(1), rows.getInt(2), rows.getString(3), rows.getInt(4) != 0));
             }
         }
         return result;
     }
+
+    boolean isImportedTrack(long track) {
+        try (Cursor row = getReadableDatabase().rawQuery("SELECT imported FROM tracks WHERE id=?", id(track))) {
+            return row.moveToFirst() && row.getInt(0) != 0;
+        }
+    }
+
+    void importGpx(GpxFile.Data data, long group) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            for (Waypoint waypoint : data.waypoints()) {
+                insertWaypoint(db, new Waypoint(0, group, waypoint.name(), waypoint.latitude(), waypoint.longitude(),
+                    waypoint.time(), waypoint.altitude(), waypoint.description()));
+            }
+            for (GpxFile.Track track : data.tracks()) {
+                long started = UNKNOWN_TIME;
+                for (Fix fix : track.fixes()) {
+                    if (fix.time() != UNKNOWN_TIME) {
+                        started = fix.time();
+                        break;
+                    }
+                }
+                long id = insertTrack(db, started, track.name(), true);
+                for (Fix fix : track.fixes()) {
+                    insertFix(db, id, fix);
+                }
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    List<Place> places(boolean favoritesOnly, String search) {
+        String pattern = "%" + search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
+        List<Place> result = new ArrayList<>();
+        String favorites = favoritesOnly ? "favorite=1 AND " : "";
+        try (Cursor rows = getReadableDatabase().rawQuery("SELECT id, name, lat, lon, category, address, notes, favorite "
+            + "FROM saved_places WHERE " + favorites
+            + "(name LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\' OR address LIKE ? ESCAPE '\\' OR notes LIKE ? ESCAPE '\\') "
+            + "ORDER BY favorite DESC, name COLLATE NOCASE, id", new String[]{pattern, pattern, pattern, pattern})) {
+            while (rows.moveToNext()) {
+                result.add(new Place(rows.getLong(0), rows.getString(1), rows.getDouble(2), rows.getDouble(3),
+                    rows.getString(4), rows.getString(5), rows.getString(6), rows.getInt(7) != 0));
+            }
+        }
+        return result;
+    }
+
+    void savePlace(Place place) {
+        ContentValues values = position(place.latitude(), place.longitude());
+        values.put("name", place.name());
+        values.put("category", place.category());
+        values.put("address", place.address());
+        values.put("notes", place.notes());
+        values.put("favorite", place.favorite() ? 1 : 0);
+        SQLiteDatabase db = getWritableDatabase();
+        if (place.id() == 0) {
+            db.insertOrThrow("saved_places", null, values);
+        } else {
+            db.update("saved_places", values, "id=?", id(place.id()));
+        }
+    }
+
+    void deletePlace(long place) {
+        getWritableDatabase().delete("saved_places", "id=?", id(place));
+    }
+
+    private static String[] id(long id) { return new String[]{Long.toString(id)}; }
 
     List<Fix> fixes(long track) {
         List<Fix> result = new ArrayList<>();

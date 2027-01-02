@@ -7,6 +7,7 @@ import java.util.List;
 final class TrackTimeline {
     static final long GAP_MILLIS = 15_000;
     private static final long GAP_PREVIEW_MILLIS = 400;
+    private static final long MAX_PLAYBACK_STEP_MILLIS = 60_000;
     private static final double EARTH_RADIUS_METERS = 6_371_000;
 
     record Segment(int start, int end) {}
@@ -17,21 +18,26 @@ final class TrackTimeline {
     double distanceMeters;
 
     TrackTimeline(List<MapStore.Fix> fixes) {
+        this(fixes, false);
+    }
+
+    TrackTimeline(List<MapStore.Fix> fixes, boolean imported) {
         offsets = new long[fixes.size()];
         int segmentStart = 0;
         for (int index = 1; index < fixes.size(); index++) {
             MapStore.Fix previous = fixes.get(index - 1);
             MapStore.Fix current = fixes.get(index);
+            boolean timed = previous.time() != MapStore.UNKNOWN_TIME && current.time() != MapStore.UNKNOWN_TIME;
             long elapsed = previous.elapsedMillis() != null && current.elapsedMillis() != null
-                ? current.elapsedMillis() - previous.elapsedMillis() : current.time() - previous.time();
-            if (current.segmentStart() || elapsed < 0 || elapsed >= GAP_MILLIS) {
+                ? current.elapsedMillis() - previous.elapsedMillis() : timed ? current.time() - previous.time() : -1;
+            if (current.segmentStart() || !imported && (elapsed < 0 || elapsed >= GAP_MILLIS)) {
                 segments.add(new Segment(segmentStart, index));
                 segmentStart = index;
                 offsets[index] = offsets[index - 1] + GAP_PREVIEW_MILLIS;
             } else {
-                recordedMillis += elapsed;
+                recordedMillis += Math.min(Math.max(0, elapsed), Long.MAX_VALUE - recordedMillis);
                 distanceMeters += distance(previous, current);
-                offsets[index] = offsets[index - 1] + Math.max(1, elapsed);
+                offsets[index] = offsets[index - 1] + (elapsed < 0 ? 1_000 : Math.max(1, Math.min(MAX_PLAYBACK_STEP_MILLIS, elapsed)));
             }
         }
         if (!fixes.isEmpty()) {

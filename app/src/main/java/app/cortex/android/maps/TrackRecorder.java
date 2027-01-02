@@ -31,7 +31,7 @@ public final class TrackRecorder extends Service implements LocationListener {
     private static final String RESUME = "app.cortex.android.maps.RESUME_RECORDING";
     private static final String CHANNEL = "track_recording";
     private static final int NOTIFICATION_ID = 31;
-    private static long activeTrack;
+    private static volatile long activeTrack;
     private static int pointCount;
     private static String status = "";
     private static boolean paused;

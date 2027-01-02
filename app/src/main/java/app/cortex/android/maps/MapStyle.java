@@ -44,6 +44,7 @@ final class MapStyle {
         }
         overlay(sources, layers, "track", "line", new JSONObject().put("line-color", "#5BD8FF").put("line-width", 4));
         overlay(sources, layers, "waypoints", "circle", pointPaint("#CEF57A", 7));
+        overlay(sources, layers, "places", "circle", pointPaint("#FF97BF", 8));
         overlay(sources, layers, "parking", "circle", pointPaint("#BD9CFF", 9));
         overlay(sources, layers, "playhead", "circle", pointPaint("#FFB66C", 8));
         return new Style.Builder().fromJson(new JSONObject().put("version", 8).put("sources", sources)
@@ -110,6 +111,15 @@ final class MapStyle {
         } else {
             source.setGeoJson(Feature.fromGeometry(Point.fromLngLat(parking.longitude(), parking.latitude())));
         }
+    }
+
+    static void places(Style style, List<MapStore.Place> places) {
+        GeoJsonSource source = style.getSourceAs("places");
+        List<Feature> features = new ArrayList<>();
+        for (MapStore.Place place : places) {
+            features.add(Feature.fromGeometry(Point.fromLngLat(place.longitude(), place.latitude())));
+        }
+        source.setGeoJson(FeatureCollection.fromFeatures(features));
     }
 
     static void track(Style style, List<MapStore.Fix> fixes, List<TrackTimeline.Segment> segments) {
