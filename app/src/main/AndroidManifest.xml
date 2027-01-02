@@ -20,6 +20,7 @@
         <activity android:name=".maps.GpxExchangeActivity" android:exported="false" />
         <activity android:name=".maps.CollectionsActivity" android:exported="false" />
         <activity android:name=".maps.OfflineSearchActivity" android:exported="false" />
+        <activity android:name=".maps.OfflineRoutingActivity" android:exported="false" />
         <provider
             android:name=".UpdateFileProvider"
             android:authorities="${applicationId}.updates"

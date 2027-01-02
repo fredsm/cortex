@@ -25,6 +25,7 @@ import java.util.Locale;
 public final class OfflineSearchActivity extends Activity {
     static final String NAME = "destination_name";
     static final String GUIDE = "start_guidance";
+    static final String ROUTE = "calculate_offline_route";
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable update = this::search;
     private EditText input;
@@ -109,14 +110,15 @@ public final class OfflineSearchActivity extends Activity {
     private void choose(MapStore.SearchResult item) {
         String coordinates = String.format(Locale.US, "%.6f, %.6f", item.latitude(), item.longitude());
         new AlertDialog.Builder(this).setTitle(item.name()).setMessage(item.detail() + "\n" + coordinates)
-            .setPositiveButton("Guide directly", (dialog, button) -> returnResult(item, true))
-            .setNeutralButton("Show on map", (dialog, button) -> returnResult(item, false))
-            .setNegativeButton("Cancel", null).show();
+            .setPositiveButton("Route offline", (dialog, button) -> returnResult(item, false, true))
+            .setNeutralButton("Show on map", (dialog, button) -> returnResult(item, false, false))
+            .setNegativeButton("Guide directly", (dialog, button) -> returnResult(item, true, false)).show();
     }
 
-    private void returnResult(MapStore.SearchResult item, boolean guide) {
+    private void returnResult(MapStore.SearchResult item, boolean guide, boolean route) {
         Intent result = new Intent().putExtra(CollectionsActivity.LATITUDE, item.latitude())
-            .putExtra(CollectionsActivity.LONGITUDE, item.longitude()).putExtra(NAME, item.name()).putExtra(GUIDE, guide);
+            .putExtra(CollectionsActivity.LONGITUDE, item.longitude()).putExtra(NAME, item.name()).putExtra(GUIDE, guide)
+            .putExtra(ROUTE, route);
         if (item.group() != 0) {
             result.putExtra(CollectionsActivity.MAP_GROUP, item.group());
         }

@@ -45,6 +45,7 @@ final class GuidanceController implements LocationListener {
     }
 
     boolean active() { return target != null; }
+    boolean arrived() { return arrived; }
     boolean hasPermission() { return TrackRecorder.hasPreciseLocation(context); }
     boolean gpsEnabled() { return locations.isProviderEnabled(LocationManager.GPS_PROVIDER); }
     String name() { return name; }

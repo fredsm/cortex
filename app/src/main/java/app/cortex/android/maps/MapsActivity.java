@@ -30,6 +30,7 @@ import org.maplibre.android.MapLibre;
 import org.maplibre.android.camera.CameraPosition;
 import org.maplibre.android.camera.CameraUpdateFactory;
 import org.maplibre.android.geometry.LatLng;
+import org.maplibre.android.geometry.LatLngBounds;
 import org.maplibre.android.maps.MapLibreMap;
 import org.maplibre.android.maps.MapView;
 import org.maplibre.android.maps.Style;
@@ -52,6 +53,7 @@ public final class MapsActivity extends Activity {
     private static final int COLLECTIONS = 5;
     private static final int OFFLINE_SEARCH = 6;
     private static final int GUIDANCE_PERMISSION = 7;
+    private static final int OFFLINE_ROUTE = 8;
     private static final int[] PLAYBACK_SPEEDS = {1, 5, 10, 25};
     private static final int SEEK_STEPS = 1_000;
     private static final ExecutorService ARCHIVE_IO = Executors.newSingleThreadExecutor();
@@ -70,6 +72,8 @@ public final class MapsActivity extends Activity {
     private Button playbackRateButton;
     private Button guideTrackButton;
     private Button guideCenterButton;
+    private Button startRouteButton;
+    private Button stopGuideButton;
     private LinearLayout guidancePanel;
     private LinearLayout playbackControls;
     private TextView guidanceStatus;
@@ -98,6 +102,8 @@ public final class MapsActivity extends Activity {
     private boolean guidanceReverse;
     private boolean centerFirstGuidanceFix;
     private Intent pendingSearchResult;
+    private Bundle pendingRouteResult;
+    private CalculatedPreview calculatedPreview;
     private android.net.Uri pendingArchive;
 
     @Override protected void onCreate(Bundle state) {
@@ -203,7 +209,8 @@ public final class MapsActivity extends Activity {
         guidancePanel.addView(guidanceStatus);
         LinearLayout navigationActions = row(guidancePanel);
         guideCenterButton = button(navigationActions, "Center GPS", this::guidanceCenterAction);
-        button(navigationActions, "Stop guidance", this::stopGuidance);
+        startRouteButton = button(navigationActions, "Start route guidance", this::routeAction);
+        stopGuideButton = button(navigationActions, "Stop guidance", this::stopGuidance);
         content.addView(guidancePanel);
         guidance = new GuidanceController(this, this::refreshGuidance);
         trackStatus = label("Long-press the map to save a waypoint.", 13);
@@ -237,6 +244,10 @@ public final class MapsActivity extends Activity {
         if (pendingSearchResult != null) {
             handleSearchResult(pendingSearchResult);
             pendingSearchResult = null;
+        }
+        if (pendingRouteResult != null) {
+            showCalculatedRoute(pendingRouteResult);
+            pendingRouteResult = null;
         }
         refreshGuidance();
         if (started) {
@@ -274,6 +285,12 @@ public final class MapsActivity extends Activity {
             } else {
                 handleSearchResult(data);
             }
+        } else if (request == OFFLINE_ROUTE && result == RESULT_OK && data != null) {
+            if (guidance == null) {
+                pendingRouteResult = data.getExtras();
+            } else {
+                showCalculatedRoute(data.getExtras());
+            }
         } else if ((request == CAR_FINDER || request == COLLECTIONS) && result == RESULT_OK && data != null) {
             if (data.hasExtra(CollectionsActivity.MAP_GROUP)) {
                 waypointGroup = data.getLongExtra(CollectionsActivity.MAP_GROUP, 0);
@@ -292,7 +309,11 @@ public final class MapsActivity extends Activity {
         waypointGroup = data.getLongExtra(CollectionsActivity.MAP_GROUP, waypointGroup);
         pendingFocus = new LatLng(lat, lon);
         focusPendingLocation();
-        if (data.getBooleanExtra(OfflineSearchActivity.GUIDE, false)) {
+        if (data.getBooleanExtra(OfflineSearchActivity.ROUTE, false)) {
+            startActivityForResult(new Intent(this, OfflineRoutingActivity.class)
+                .putExtra(OfflineRoutingActivity.TARGET_NAME, data.getStringExtra(OfflineSearchActivity.NAME))
+                .putExtra(CollectionsActivity.LATITUDE, lat).putExtra(CollectionsActivity.LONGITUDE, lon), OFFLINE_ROUTE);
+        } else if (data.getBooleanExtra(OfflineSearchActivity.GUIDE, false)) {
             startGuidance(data.getStringExtra(OfflineSearchActivity.NAME),
                 new GuidanceGeometry.Position(lat, lon), 0, false, null, true);
         }
@@ -385,7 +406,8 @@ public final class MapsActivity extends Activity {
             names[i] = (archive != null && archive.file().equals(item.file()) ? "Active · " : "") + item.title();
         }
         AlertDialog.Builder library = new AlertDialog.Builder(this).setTitle("Offline map library")
-            .setPositiveButton("Import PMTiles", (dialog, which) -> chooseArchive()).setNegativeButton("Close", null);
+            .setPositiveButton("Import PMTiles", (dialog, which) -> chooseArchive()).setNegativeButton("Close", null)
+            .setNeutralButton("Routing packs", (dialog, which) -> startActivity(new Intent(this, OfflineRoutingActivity.class)));
         if (maps.isEmpty()) {
             library.setMessage("Import a raster or vector PMTiles archive to start your library.");
         } else {
@@ -430,14 +452,15 @@ public final class MapsActivity extends Activity {
                 MapStyle.parking(style, store.parking());
                 renderRoute(style);
                 if (guidance != null) {
-                    MapStyle.guidanceRoute(style, guidance.route());
-                    MapStyle.guidancePosition(style, guidance.target(), guidance.current(), guidance.aim());
+                    MapStyle.guidanceRoute(style, visibleGuidanceRoute());
+                    renderGuidancePosition(style);
                 }
                 if (focusArchive && archive != null) {
                     center(archive.center(), archive.zoom());
                     centered = true;
                 }
                 focusPendingLocation();
+                fitCalculatedPreview();
             });
         } catch (JSONException unsupported) {
             mapStatus.setText("Cortex could not style this PMTiles archive.");
@@ -573,6 +596,9 @@ public final class MapsActivity extends Activity {
     private void startGuidance(String name, GuidanceGeometry.Position destination, long track, boolean reverse,
                                GuidanceGeometry.Route route, boolean prompt) {
         pausePlayback();
+        if (calculatedPreview != null && route != calculatedPreview.route()) {
+            calculatedPreview = null;
+        }
         guidedTrack = track;
         guidanceReverse = reverse;
         centerFirstGuidanceFix = true;
@@ -586,6 +612,13 @@ public final class MapsActivity extends Activity {
     }
 
     private void restoreGuidance(Bundle state) {
+        if (state != null && state.containsKey("calculated_preview")) {
+            showCalculatedRoute(state.getBundle("calculated_preview"));
+            if (calculatedPreview != null && state.getBoolean("calculated_following")) {
+                startCalculatedGuidance();
+            }
+            return;
+        }
         if (state == null || !state.containsKey("guidance_name")) {
             return;
         }
@@ -600,6 +633,7 @@ public final class MapsActivity extends Activity {
     }
 
     private void stopGuidance() {
+        calculatedPreview = null;
         guidance.stop();
         guidedTrack = 0;
         updateGuidanceRoute();
@@ -631,11 +665,28 @@ public final class MapsActivity extends Activity {
 
     private void refreshGuidance() {
         boolean guiding = guidance.active();
-        guidancePanel.setVisibility(guiding ? View.VISIBLE : View.GONE);
-        playbackControls.setVisibility(guiding ? View.GONE : View.VISIBLE);
+        boolean previewing = !guiding && calculatedPreview != null;
+        boolean finalApproach = canGuideToPin();
+        guidancePanel.setVisibility(guiding || previewing ? View.VISIBLE : View.GONE);
+        playbackControls.setVisibility(guiding || previewing ? View.GONE : View.VISIBLE);
+        guideCenterButton.setVisibility(guiding ? View.VISIBLE : View.GONE);
+        startRouteButton.setVisibility(previewing || finalApproach ? View.VISIBLE : View.GONE);
+        startRouteButton.setText(finalApproach ? "Guide to pin" : "Start route guidance");
+        stopGuideButton.setText(previewing ? "Clear route" : "Stop guidance");
+        if (previewing) {
+            Bundle details = calculatedPreview.result();
+            guidanceStatus.setText("Route to " + details.getString(OfflineRoutingActivity.TARGET_NAME) + "\n"
+                + routeDistance(details.getDouble(OfflineRoutingActivity.DISTANCE)) + " · "
+                + details.getString(OfflineRoutingActivity.PROFILE) + " · " + details.getString(OfflineRoutingActivity.PACK)
+                + "\nGPS snap " + routeDistance(details.getDouble(OfflineRoutingActivity.ORIGIN_SNAP))
+                + " · Destination snap " + routeDistance(details.getDouble(OfflineRoutingActivity.DESTINATION_SNAP)));
+        }
         if (guiding) {
             String mode = guidance.route() == null ? "Direct to " : guidanceReverse ? "Reverse · " : "Following ";
-            guidanceStatus.setText(mode + guidance.name() + "\n" + guidance.status());
+            String status = finalApproach ? "Arrived at route endpoint · "
+                + routeDistance(calculatedPreview.result().getDouble(OfflineRoutingActivity.DESTINATION_SNAP))
+                + " from the pin." : guidance.status();
+            guidanceStatus.setText(mode + guidance.name() + "\n" + status);
             boolean ready = guidance.hasPermission() && guidance.gpsEnabled();
             guideCenterButton.setText(ready ? "Center GPS" : "Enable GPS");
             guideCenterButton.setEnabled(!ready || guidance.current() != null);
@@ -644,14 +695,107 @@ public final class MapsActivity extends Activity {
             }
         }
         if (map != null) {
-            map.getStyle(style -> MapStyle.guidancePosition(style, guidance.target(), guidance.current(), guidance.aim()));
+            map.getStyle(this::renderGuidancePosition);
         }
     }
 
     private void updateGuidanceRoute() {
         if (map != null) {
-            map.getStyle(style -> MapStyle.guidanceRoute(style, guidance.route()));
+            map.getStyle(style -> MapStyle.guidanceRoute(style, visibleGuidanceRoute()));
         }
+    }
+
+    private GuidanceGeometry.Route visibleGuidanceRoute() {
+        return calculatedPreview == null ? guidance.route() : calculatedPreview.route();
+    }
+
+    private void renderGuidancePosition(Style style) {
+        if (!guidance.active() && calculatedPreview != null) {
+            MapStyle.guidancePosition(style, calculatedPreview.route().destination(), calculatedPreview.start(), null);
+        } else {
+            MapStyle.guidancePosition(style, guidance.target(), guidance.current(), guidance.aim());
+        }
+    }
+
+    private record CalculatedPreview(Bundle result, GuidanceGeometry.Route route, GuidanceGeometry.Position start) {}
+
+    private void showCalculatedRoute(Bundle result) {
+        int[] values = result == null ? null : result.getIntArray(OfflineRoutingActivity.COORDINATES);
+        if (values == null || values.length < 4 || values.length > 32_768 || values.length % 2 != 0) {
+            message("Cortex could not display the calculated route.");
+            return;
+        }
+        List<GuidanceGeometry.Position> points = new java.util.ArrayList<>(values.length / 2);
+        for (int index = 0; index < values.length; index += 2) {
+            points.add(new GuidanceGeometry.Position(values[index] / 1e7, values[index + 1] / 1e7));
+        }
+        GuidanceGeometry.Route plan = new GuidanceGeometry.Route(Collections.singletonList(points), false);
+        if (!plan.usable()) {
+            message("The calculated route has no usable path.");
+            return;
+        }
+        pausePlayback();
+        calculatedPreview = new CalculatedPreview(result, plan, points.get(0));
+        pendingFocus = null;
+        stopGuideButton.setText("Clear route");
+        guidance.stop();
+        updateGuidanceRoute();
+        fitCalculatedPreview();
+    }
+
+    private void fitCalculatedPreview() {
+        if (map == null || calculatedPreview == null || guidance.active()) {
+            return;
+        }
+        double south = 85.05;
+        double north = -85.05;
+        double west = 180;
+        double east = -180;
+        for (GuidanceGeometry.Position point : calculatedPreview.route().paths().get(0)) {
+            south = Math.min(south, point.latitude());
+            north = Math.max(north, point.latitude());
+            west = Math.min(west, point.longitude());
+            east = Math.max(east, point.longitude());
+        }
+        if (east - west > 180 || south < -85.05 || north > 85.05
+            || view.getWidth() <= dp(72) || view.getHeight() <= dp(72)) {
+            GuidanceGeometry.Position start = calculatedPreview.start();
+            center(new LatLng(Math.max(-85.05, Math.min(85.05, start.latitude())), start.longitude()), 14);
+            return;
+        }
+        LatLngBounds bounds = new LatLngBounds.Builder()
+            .include(new LatLng(Math.max(-85.05, south - .0001), Math.max(-180, west - .0001)))
+            .include(new LatLng(Math.min(85.05, north + .0001), Math.min(180, east + .0001))).build();
+        map.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds, dp(32)));
+    }
+
+    private void startCalculatedGuidance() {
+        if (calculatedPreview != null) {
+            GuidanceGeometry.Route route = calculatedPreview.route();
+            startGuidance(calculatedPreview.result().getString(OfflineRoutingActivity.TARGET_NAME),
+                route.destination(), 0, false, route, true);
+        }
+    }
+
+    private boolean canGuideToPin() {
+        return calculatedPreview != null && guidance.active() && guidance.arrived()
+            && calculatedPreview.result().getDouble(OfflineRoutingActivity.DESTINATION_SNAP) > 15;
+    }
+
+    private void routeAction() {
+        if (canGuideToPin()) {
+            Bundle route = calculatedPreview.result();
+            startGuidance(route.getString(OfflineRoutingActivity.TARGET_NAME),
+                new GuidanceGeometry.Position(route.getDouble(CollectionsActivity.LATITUDE),
+                    route.getDouble(CollectionsActivity.LONGITUDE)), 0, false, null, true);
+        } else {
+            startCalculatedGuidance();
+        }
+    }
+
+    private static String routeDistance(double meters) {
+        return meters >= 1000 ? String.format(Locale.getDefault(), "%.2f km", meters / 1000)
+            : String.format(Locale.getDefault(), "%.0f m", meters);
     }
 
     private void startRecording() {
@@ -978,6 +1122,10 @@ public final class MapsActivity extends Activity {
         state.putInt("playback_speed", playbackSpeed);
         state.putBoolean("map_centered", centered);
         state.putLong("waypoint_group", waypointGroup);
+        if (calculatedPreview != null) {
+            state.putBundle("calculated_preview", calculatedPreview.result());
+            state.putBoolean("calculated_following", guidance.active());
+        }
         if (guidance != null && guidance.active()) {
             state.putString("guidance_name", guidance.name());
             state.putDouble("guidance_lat", guidance.target().latitude());
