@@ -115,6 +115,10 @@ public final class CollectionsActivity extends Activity {
             button(content, "Save current position", () -> startActivity(new Intent(this, GpsToolsActivity.class)
                 .putExtra(GpsToolsActivity.SHORTCUT, GpsToolsActivity.Session.WAYPOINT.name())
                 .putExtra(MAP_GROUP, currentGroup)));
+            LinearLayout sessions = new LinearLayout(this);
+            content.addView(sessions);
+            rowButton(sessions, "Live waypoints", () -> WaypointSessions.manage(this, store, currentGroup, this::refresh));
+            rowButton(sessions, "Session history", () -> WaypointSessions.history(this, store));
         }
         empty = label(this, "", 15);
         content.addView(empty);

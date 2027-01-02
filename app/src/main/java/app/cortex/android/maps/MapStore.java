@@ -30,6 +30,7 @@ final class MapStore extends SQLiteOpenHelper {
     record Waypoint(long id, long group, String name, double latitude, double longitude,
                     long time, Double altitude, String description) {}
     record Group(long id, String name, int points) {}
+    record WaypointSession(long id, long group, String groupName, long started, int points) {}
     record Track(long id, long started, int points, String name, boolean imported) {
         String title() {
             if (!name.isEmpty()) {
@@ -56,7 +57,7 @@ final class MapStore extends SQLiteOpenHelper {
     }
 
     private MapStore(Context context) {
-        super(context, new File(CortexStorage.maps(context), "Data/maps.db").getAbsolutePath(), null, 5);
+        super(context, new File(CortexStorage.maps(context), "Data/maps.db").getAbsolutePath(), null, 6);
         legacy = context.getDatabasePath("maps.db");
         setWriteAheadLoggingEnabled(true);
     }
@@ -85,6 +86,7 @@ final class MapStore extends SQLiteOpenHelper {
         addCollections(db);
         addNativeTracks(db);
         addPlaceMetadata(db);
+        addWaypointSessions(db);
     }
 
     @Override public void onOpen(SQLiteDatabase db) {
@@ -128,6 +130,18 @@ final class MapStore extends SQLiteOpenHelper {
         if (oldVersion < 5) {
             addPlaceMetadata(db);
         }
+        if (oldVersion < 6) {
+            addWaypointSessions(db);
+        }
+    }
+
+    private static void addWaypointSessions(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE waypoint_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            + "group_id INTEGER REFERENCES waypoint_groups(id) ON DELETE SET NULL, "
+            + "group_name TEXT NOT NULL, started INTEGER NOT NULL, ended INTEGER)");
+        db.execSQL("CREATE UNIQUE INDEX one_live_waypoint_session ON waypoint_sessions((1)) WHERE ended IS NULL");
+        db.execSQL("ALTER TABLE waypoints ADD COLUMN session_id INTEGER REFERENCES waypoint_sessions(id)");
+        db.execSQL("CREATE INDEX waypoints_by_session ON waypoints(session_id, id)");
     }
 
     private static void addNativeTracks(SQLiteDatabase db) {
@@ -292,11 +306,28 @@ final class MapStore extends SQLiteOpenHelper {
     }
 
     List<Waypoint> waypoints(long group) {
+        return readWaypoints(group == 0 ? "1" : "COALESCE(group_id, 1)=CAST(? AS INTEGER)",
+            group == 0 ? null : id(group), "name COLLATE NOCASE, id");
+    }
+
+    List<Waypoint> savedMapWaypoints(long group) {
+        String filter = "(session_id IS NULL OR session_id NOT IN (SELECT id FROM waypoint_sessions WHERE ended IS NULL))";
+        return readWaypoints(group == 0 ? filter : filter + " AND COALESCE(group_id, 1)=CAST(? AS INTEGER)",
+            group == 0 ? null : id(group), "name COLLATE NOCASE, id");
+    }
+
+    List<Waypoint> sessionWaypoints(long session) {
+        return readWaypoints("session_id=?", id(session), "id");
+    }
+
+    List<Waypoint> liveWaypoints() {
+        return readWaypoints("session_id IN (SELECT id FROM waypoint_sessions WHERE ended IS NULL)", null, "id");
+    }
+
+    private List<Waypoint> readWaypoints(String filter, String[] args, String order) {
         List<Waypoint> result = new ArrayList<>();
-        String filter = group == 0 ? "" : " WHERE COALESCE(group_id, 1)=CAST(? AS INTEGER)";
         try (Cursor rows = getReadableDatabase().rawQuery("SELECT id, COALESCE(group_id, 1), name, lat, lon, "
-            + "recorded, altitude, description FROM waypoints" + filter + " ORDER BY name COLLATE NOCASE, id",
-            group == 0 ? null : id(group))) {
+            + "recorded, altitude, description FROM waypoints WHERE " + filter + " ORDER BY " + order, args)) {
             while (rows.moveToNext()) {
                 result.add(new Waypoint(rows.getLong(0), rows.getLong(1), rows.getString(2), rows.getDouble(3),
                     rows.getDouble(4), rows.isNull(5) ? UNKNOWN_TIME : rows.getLong(5),
@@ -304,6 +335,72 @@ final class MapStore extends SQLiteOpenHelper {
             }
         }
         return result;
+    }
+
+    WaypointSession liveWaypointSession() {
+        List<WaypointSession> sessions = waypointSessions("s.ended IS NULL");
+        return sessions.isEmpty() ? null : sessions.get(0);
+    }
+
+    List<WaypointSession> waypointHistory() {
+        return waypointSessions("s.ended IS NOT NULL");
+    }
+
+    private List<WaypointSession> waypointSessions(String filter) {
+        List<WaypointSession> sessions = new ArrayList<>();
+        try (Cursor rows = getReadableDatabase().rawQuery("SELECT s.id, COALESCE(s.group_id, 1), "
+            + "COALESCE(g.name, s.group_name), s.started, COUNT(w.id) FROM waypoint_sessions s "
+            + "LEFT JOIN waypoint_groups g ON g.id=s.group_id LEFT JOIN waypoints w ON w.session_id=s.id "
+            + "WHERE " + filter + " GROUP BY s.id ORDER BY s.id DESC", null)) {
+            while (rows.moveToNext()) {
+                sessions.add(new WaypointSession(rows.getLong(0), rows.getLong(1), rows.getString(2),
+                    rows.getLong(3), rows.getInt(4)));
+            }
+        }
+        return sessions;
+    }
+
+    void startWaypointSession(Group group) {
+        ContentValues values = new ContentValues();
+        values.put("group_id", group.id());
+        values.put("group_name", group.name());
+        values.put("started", System.currentTimeMillis());
+        getWritableDatabase().insertOrThrow("waypoint_sessions", null, values);
+    }
+
+    void finishWaypointSession(long session) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            if (db.delete("waypoint_sessions", "id=? AND ended IS NULL AND NOT EXISTS "
+                + "(SELECT 1 FROM waypoints WHERE session_id=waypoint_sessions.id)", id(session)) == 0) {
+                ContentValues values = new ContentValues();
+                values.put("ended", System.currentTimeMillis());
+                db.update("waypoint_sessions", values, "id=? AND ended IS NULL", id(session));
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    boolean appendLiveWaypoint(long session, String name, double lat, double lon, long time, Double altitude) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            WaypointSession active = liveWaypointSession();
+            if (active == null || active.id() != session) {
+                return false;
+            }
+            String label = name.isEmpty() ? "Waypoint " + (active.points() + 1) : name;
+            ContentValues values = waypointValues(new Waypoint(0, active.group(), label, lat, lon, time, altitude, ""));
+            values.put("session_id", session);
+            db.insertOrThrow("waypoints", null, values);
+            db.setTransactionSuccessful();
+            return true;
+        } finally {
+            db.endTransaction();
+        }
     }
 
     long createTrack(int interval) {
@@ -520,6 +617,19 @@ final class MapStore extends SQLiteOpenHelper {
             }
         }
         return result;
+    }
+
+    String latestRecordingSummary() {
+        TrackMetrics metrics = new TrackMetrics();
+        try (Cursor rows = getReadableDatabase().rawQuery(
+            "SELECT lat, lon, recorded, elapsed_ms, segment_start, accuracy, altitude, speed, external "
+                + "FROM fixes WHERE track_id=(SELECT t.id FROM tracks t WHERE imported=0 AND EXISTS "
+                + "(SELECT 1 FROM fixes f WHERE f.track_id=t.id) ORDER BY t.id DESC LIMIT 1) ORDER BY id", null)) {
+            while (rows.moveToNext()) {
+                metrics.append(fix(rows));
+            }
+        }
+        return metrics.summary();
     }
 
     Fix firstFix(long track) {

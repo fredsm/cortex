@@ -27,11 +27,8 @@ final class TrackTimeline {
         for (int index = 1; index < fixes.size(); index++) {
             MapStore.Fix previous = fixes.get(index - 1);
             MapStore.Fix current = fixes.get(index);
-            boolean timed = previous.time() != MapStore.UNKNOWN_TIME && current.time() != MapStore.UNKNOWN_TIME;
-            long elapsed = previous.elapsedMillis() != null && current.elapsedMillis() != null
-                ? current.elapsedMillis() - previous.elapsedMillis() : timed ? current.time() - previous.time() : -1;
-            if (current.segmentStart() || !imported && (elapsed < 0
-                || current.elapsedMillis() == null && elapsed >= GAP_MILLIS)) {
+            long elapsed = elapsedBetween(previous, current);
+            if (current.segmentStart() || !imported && recordingGap(current, elapsed)) {
                 segments.add(new Segment(segmentStart, index));
                 segmentStart = index;
                 offsets[index] = offsets[index - 1] + GAP_PREVIEW_MILLIS;
@@ -59,7 +56,17 @@ final class TrackTimeline {
         return index >= 0 ? index : Math.max(0, -index - 2);
     }
 
-    private static double distance(MapStore.Fix a, MapStore.Fix b) {
+    static long elapsedBetween(MapStore.Fix previous, MapStore.Fix current) {
+        boolean timed = previous.time() != MapStore.UNKNOWN_TIME && current.time() != MapStore.UNKNOWN_TIME;
+        return previous.elapsedMillis() != null && current.elapsedMillis() != null
+            ? current.elapsedMillis() - previous.elapsedMillis() : timed ? current.time() - previous.time() : -1;
+    }
+
+    static boolean recordingGap(MapStore.Fix current, long elapsed) {
+        return elapsed < 0 || current.elapsedMillis() == null && elapsed >= GAP_MILLIS;
+    }
+
+    static double distance(MapStore.Fix a, MapStore.Fix b) {
         double lat1 = Math.toRadians(a.latitude());
         double lat2 = Math.toRadians(b.latitude());
         double lat = Math.sin((lat2 - lat1) / 2);

@@ -38,7 +38,7 @@ public final class GpsToolsActivity extends Activity implements LocationListener
     private static final long FRESH_FIX_MILLIS = 10_000;
     private static final String[] COMPASS = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
 
-    enum Session { IDLE, LIVE, SAVE, FIND, WAYPOINT, PLACE }
+    enum Session { IDLE, LIVE, SAVE, FIND, WAYPOINT, LIVE_WAYPOINT, PLACE }
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable timer = this::tick;
@@ -116,6 +116,7 @@ public final class GpsToolsActivity extends Activity implements LocationListener
         heading.addView(back);
         String headingText = switch (shortcut) {
             case WAYPOINT -> "Save waypoint";
+            case LIVE_WAYPOINT -> "Mark live waypoint";
             case PLACE -> "Save current location";
             default -> car ? "Car Finder" : "Live GPS";
         };
@@ -161,7 +162,7 @@ public final class GpsToolsActivity extends Activity implements LocationListener
     }
 
     private static boolean isCapture(Session value) {
-        return value == Session.WAYPOINT || value == Session.PLACE;
+        return value == Session.WAYPOINT || value == Session.LIVE_WAYPOINT || value == Session.PLACE;
     }
 
     @SuppressLint("MissingPermission")
@@ -219,6 +220,13 @@ public final class GpsToolsActivity extends Activity implements LocationListener
                     getIntent().getLongExtra(CollectionsActivity.MAP_GROUP, MapStore.DEFAULT_GROUP),
                     group -> {
                         Toast.makeText(this, "Waypoint saved.", Toast.LENGTH_SHORT).show();
+                        finish();
+                    });
+            } else if (operation == Session.LIVE_WAYPOINT) {
+                WaypointSessions.addPoint(this, store, getIntent().getLongExtra(WaypointSessions.EXTRA_SESSION, 0),
+                    captured.getLatitude(), captured.getLongitude(), captured.getTime(),
+                    captured.hasAltitude() ? captured.getAltitude() : null, () -> {
+                        Toast.makeText(this, "Live waypoint saved.", Toast.LENGTH_SHORT).show();
                         finish();
                     });
             } else {

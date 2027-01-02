@@ -12,7 +12,8 @@ final class MapLayers {
         LIVE_TRACK("Live track", true), SAVED_TRACKS("Saved tracks", true),
         WAYPOINTS("Waypoints", true), PLACES("Saved places", true),
         CAR("Current car pin", true), CAR_HISTORY("Car pin history", false),
-        GPS("Live GPS position", true), LAST_GPS("Last known GPS position", false);
+        GPS("Live GPS position", true), LAST_GPS("Last known GPS position", false),
+        LIVE_WAYPOINTS("Live waypoints", true);
 
         final String label;
         final boolean initial;
@@ -43,6 +44,10 @@ final class MapLayers {
 
     boolean visible(Layer layer) {
         return settings.getBoolean(layer.name(), layer.initial);
+    }
+
+    void setVisible(Layer layer, boolean visible) {
+        settings.edit().putBoolean(layer.name(), visible).apply();
     }
 
     boolean[] visibility() {

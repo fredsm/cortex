@@ -149,6 +149,7 @@ public final class MapsActivity extends Activity {
     private boolean started;
     private boolean resumed;
     private LatLng pendingFocus;
+    private long waypointSession;
     private long waypointGroup;
     private long guidedTrack;
     private boolean guidanceReverse;
@@ -212,6 +213,12 @@ public final class MapsActivity extends Activity {
         playbackSpeed = state == null ? 10 : state.getInt("playback_speed_tenths", 10);
         centered = state != null && state.getBoolean("map_centered");
         waypointGroup = state == null ? 0 : state.getLong("waypoint_group");
+        waypointSession = state == null ? getIntent().getLongExtra(WaypointSessions.EXTRA_SESSION, 0)
+            : state.getLong(WaypointSessions.EXTRA_SESSION);
+        if (state == null && waypointSession != 0) {
+            pendingFocus = new LatLng(getIntent().getDoubleExtra(CollectionsActivity.LATITUDE, 0),
+                getIntent().getDoubleExtra(CollectionsActivity.LONGITUDE, 0));
+        }
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -448,7 +455,7 @@ public final class MapsActivity extends Activity {
         var touch = map.getProjection().toScreenLocation(point);
         int hit = dp(16);
         var features = map.queryRenderedFeatures(new android.graphics.RectF(
-            touch.x - hit, touch.y - hit, touch.x + hit, touch.y + hit), "waypoints", "places");
+            touch.x - hit, touch.y - hit, touch.x + hit, touch.y + hit), "waypoints", "live-waypoints", "places");
         for (var feature : features) {
             if (feature.geometry() instanceof org.maplibre.geojson.Point pin && feature.hasProperty("name")) {
                 String name = feature.getStringProperty("name");
@@ -478,7 +485,8 @@ public final class MapsActivity extends Activity {
     private void showMapMenu() {
         String[] names = {"Map library", "Import PMTiles", "Waypoints", "Saved places", "Live GPS", "Car Finder",
             "Track & waypoint files", "Recording interval", "Save pin at map center",
-            "Save live GPS position", followGps ? "Stop following GPS" : "Follow GPS", "Track Logger", "Track history"};
+            "Save live GPS position", followGps ? "Stop following GPS" : "Follow GPS", "Track Logger", "Track history",
+            "Live waypoints"};
         showMapChoices("Maps menu", names, item -> {
             switch (item) {
                 case 0 -> showLibrary();
@@ -513,6 +521,7 @@ public final class MapsActivity extends Activity {
                 }
                 case 11 -> startActivity(new Intent(this, TrackLoggerActivity.class));
                 case 12 -> showTracks();
+                case 13 -> WaypointSessions.manage(this, store, waypointGroup, this::refreshCollections);
                 default -> { }
             }
         });
@@ -525,7 +534,7 @@ public final class MapsActivity extends Activity {
     private void chooseLayers() {
         boolean[] selected = layers.visibility();
         LinearLayout panel = mapPanel();
-        addLayerControls(panel, "Live", selected, LIVE_TRACK, CAR, GPS);
+        addLayerControls(panel, "Live", selected, LIVE_TRACK, LIVE_WAYPOINTS, CAR, GPS);
         addLayerControls(panel, "Saved", selected, SAVED_TRACKS, WAYPOINTS, PLACES, CAR_HISTORY, LAST_GPS);
         new AlertDialog.Builder(this).setTitle("Layers").setView(scrollPanel(panel)).setNegativeButton("Cancel", null)
             .setNeutralButton("Vector features", (dialog, which) -> chooseVectorFeatures())
@@ -980,13 +989,19 @@ public final class MapsActivity extends Activity {
     }
 
     private void saveMapPin(LatLng position, Location fix) {
+        MapStore.WaypointSession active = store.liveWaypointSession();
         new AlertDialog.Builder(this).setTitle("Save map position").setItems(
-            new String[]{"Waypoint", "Saved place", "Car pin"}, (dialog, item) -> {
+            active == null ? new String[]{"Waypoint", "Saved place", "Car pin"}
+                : new String[]{"Waypoint", "Saved place", "Car pin", "Live waypoint · " + active.groupName()}, (dialog, item) -> {
                 if (item == 0) {
                     nameWaypoint(position);
                 } else if (item == 1) {
                     Intent place = CollectionsActivity.newPlace(this, position.getLatitude(), position.getLongitude(), fix);
                     startActivityForResult(place, COLLECTIONS);
+                } else if (item == 3) {
+                    WaypointSessions.addPoint(this, store, active.id(), position.getLatitude(), position.getLongitude(),
+                        fix == null ? System.currentTimeMillis() : fix.getTime(),
+                        fix != null && fix.hasAltitude() ? fix.getAltitude() : null, this::refreshCollections);
                 } else {
                     store.saveParking(new MapStore.Parking(position.getLatitude(), position.getLongitude(),
                         System.currentTimeMillis(), fix == null ? 0 : fix.getAccuracy()));
@@ -999,12 +1014,25 @@ public final class MapsActivity extends Activity {
     }
 
     private List<MapStore.Waypoint> visibleWaypoints() {
+        if (waypointSession != 0) {
+            return store.sessionWaypoints(waypointSession);
+        }
         if (!layers.visible(WAYPOINTS)) {
             return List.of();
         }
-        List<MapStore.Waypoint> points = store.waypoints(waypointGroup);
+        List<MapStore.Waypoint> points = store.savedMapWaypoints(waypointGroup);
         points.removeIf(point -> !layers.includes("groups", point.group()));
         return points;
+    }
+
+    private List<MapStore.Waypoint> visibleLiveWaypoints() {
+        return waypointSession == 0 && layers.visible(LIVE_WAYPOINTS) ? store.liveWaypoints() : List.of();
+    }
+
+    private void refreshCollections() {
+        if (map != null) {
+            map.getStyle(this::displayCollections);
+        }
     }
 
     private void displayCollections(Style style) {
@@ -1012,13 +1040,15 @@ public final class MapsActivity extends Activity {
             waypointGroup = 0;
         }
         List<MapStore.Waypoint> waypoints = visibleWaypoints();
+        List<MapStore.Waypoint> liveWaypoints = visibleLiveWaypoints();
         List<MapStore.Parking> history = layers.visible(CAR_HISTORY) ? store.parkingHistory() : List.of();
-        MapStyle.waypoints(style, waypoints);
+        MapStyle.waypoints(style, "waypoints", waypoints);
+        MapStyle.waypoints(style, "live-waypoints", liveWaypoints);
         MapStyle.places(style, layers.visible(PLACES) ? store.places(false, "") : List.of());
         MapStyle.positions(style, "parking", marker(layers.visible(CAR) ? store.parking() : null));
         MapStyle.positions(style, "parking-history", history);
         renderLocation(style);
-        layerPlaybackAvailable = !savedLayer.isEmpty() || !history.isEmpty()
+        layerPlaybackAvailable = !savedLayer.isEmpty() || !history.isEmpty() || !liveWaypoints.isEmpty()
             || waypoints.stream().anyMatch(point -> point.time() != MapStore.UNKNOWN_TIME);
         refreshPlaybackControls();
     }
@@ -1568,7 +1598,9 @@ public final class MapsActivity extends Activity {
 
     private void startLayerPlayback() {
         List<MapSampling.Sample> markers = new ArrayList<>();
-        for (MapStore.Waypoint point : visibleWaypoints()) {
+        List<MapStore.Waypoint> waypoints = new ArrayList<>(visibleWaypoints());
+        waypoints.addAll(visibleLiveWaypoints());
+        for (MapStore.Waypoint point : waypoints) {
             if (point.time() != MapStore.UNKNOWN_TIME) {
                 markers.add(markerSample(point.latitude(), point.longitude(), point.time(), point.name()));
             }
@@ -1917,6 +1949,7 @@ public final class MapsActivity extends Activity {
         state.putInt("playback_speed_tenths", playbackSpeed);
         state.putBoolean("map_centered", centered);
         state.putLong("waypoint_group", waypointGroup);
+        state.putLong(WaypointSessions.EXTRA_SESSION, waypointSession);
         if (calculatedPreview != null) {
             state.putBundle("calculated_preview", calculatedPreview.result());
             state.putBoolean("calculated_following", guidance.active());

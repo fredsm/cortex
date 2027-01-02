@@ -3,6 +3,7 @@ package app.cortex.android.maps;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.database.sqlite.SQLiteException;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -16,17 +17,22 @@ import app.cortex.android.CortexStorage;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class TrackLoggerActivity extends Activity {
     static final String START = "app.cortex.android.maps.LOGGER_START";
     static final String HISTORY = "app.cortex.android.maps.LOGGER_HISTORY";
     private static final int LOCATION_PERMISSION = 1;
     private static final int NOTIFICATION_PERMISSION = 2;
+    private static final ExecutorService HISTORY_IO = Executors.newSingleThreadExecutor();
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable tick = this::refresh;
     private MapStore store;
     private TextView status;
+    private TextView metrics;
+    private String savedMetrics = "";
     private Button record;
     private Button pause;
     private Button interval;
@@ -47,6 +53,8 @@ public final class TrackLoggerActivity extends Activity {
         LinearLayout content = CollectionsActivity.page(this, "Track Logger");
         status = CollectionsActivity.label(this, "", 17);
         content.addView(status);
+        metrics = CollectionsActivity.label(this, "", 16);
+        content.addView(metrics);
         record = CollectionsActivity.button(content, "Start recording", () -> {
             if (TrackRecorder.activeTrack() == 0) {
                 requestStart();
@@ -106,6 +114,16 @@ public final class TrackLoggerActivity extends Activity {
         } else if (HISTORY.equals(action)) {
             history();
         }
+        if (TrackRecorder.activeTrack() == 0) {
+            HISTORY_IO.execute(() -> {
+                try {
+                    String summary = store.latestRecordingSummary();
+                    handler.post(() -> savedMetrics = summary);
+                } catch (SQLiteException failure) {
+                    android.util.Log.w("CortexTrackLogger", "Could not read the last recording summary", failure);
+                }
+            });
+        }
         refresh();
     }
 
@@ -127,6 +145,10 @@ public final class TrackLoggerActivity extends Activity {
             message += " · " + TrackRecorder.pointCount() + " fixes";
         }
         updateText(status, message);
+        String summary = TrackRecorder.metricsSummary();
+        String visibleMetrics = recording || !summary.isEmpty() ? summary : savedMetrics;
+        metrics.setVisibility(visibleMetrics.isEmpty() ? View.GONE : View.VISIBLE);
+        updateText(metrics, visibleMetrics);
         updateText(record, recording ? "Stop recording" : "Start recording");
         var tint = android.content.res.ColorStateList.valueOf(recording ? 0xFFC46C5D : 0xFF397D68);
         if (!tint.equals(record.getBackgroundTintList())) {

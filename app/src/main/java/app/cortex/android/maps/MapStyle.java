@@ -88,6 +88,7 @@ final class MapStyle {
         overlay(sources, layers, "guidance-line", "line", new JSONObject().put("line-color", "#F5C661")
             .put("line-width", 3).put("line-dasharray", new JSONArray().put(2).put(2)));
         overlay(sources, layers, "waypoints", "circle", pointPaint("#CEF57A", 7));
+        overlay(sources, layers, "live-waypoints", "circle", pointPaint("#FFCF45", 8));
         overlay(sources, layers, "places", "circle", pointPaint("#FF97BF", 8));
         overlay(sources, layers, "parking", "circle", pointPaint("#9FEA43", 9));
         overlay(sources, layers, "parking-history", "circle", pointPaint("#FF766A", 6));
@@ -199,8 +200,8 @@ final class MapStyle {
             .put("filter", new JSONArray().put("==").put("$type").put("Point")));
     }
 
-    static void waypoints(Style style, List<MapStore.Waypoint> waypoints) {
-        GeoJsonSource source = style.getSourceAs("waypoints");
+    static void waypoints(Style style, String layer, List<MapStore.Waypoint> waypoints) {
+        GeoJsonSource source = style.getSourceAs(layer);
         List<Feature> features = new ArrayList<>();
         for (MapStore.Waypoint waypoint : waypoints) {
             features.add(namedPoint(waypoint.latitude(), waypoint.longitude(), waypoint.name()));

@@ -34,6 +34,7 @@ public final class TrackRecorder extends Service implements LocationListener {
     private static final int NOTIFICATION_ID = 31;
     private static volatile long activeTrack;
     private static int pointCount;
+    private static TrackMetrics metrics = new TrackMetrics();
     private static String status = "";
     private static boolean paused;
     private static boolean reminding;
@@ -47,6 +48,7 @@ public final class TrackRecorder extends Service implements LocationListener {
 
     static long activeTrack() { return activeTrack; }
     static int pointCount() { return pointCount; }
+    static String metricsSummary() { return metrics.summary(); }
     static String status() { return status; }
     static boolean paused() { return paused; }
     static boolean reminding() { return reminding; }
@@ -121,6 +123,7 @@ public final class TrackRecorder extends Service implements LocationListener {
                 startForeground(NOTIFICATION_ID, notification);
             }
             pointCount = 0;
+            metrics = new TrackMetrics();
             policy = new RecordingPolicy();
             latest = null;
             reminding = false;
@@ -198,12 +201,11 @@ public final class TrackRecorder extends Service implements LocationListener {
     private boolean store(Location location, boolean segment) {
         long elapsed = TimeUnit.NANOSECONDS.toMillis(location.getElapsedRealtimeNanos());
         try {
-            MapStore.get(this).appendFix(activeTrack,
-                new MapStore.Fix(location.getLatitude(), location.getLongitude(), location.getTime(),
-                    elapsed, segment,
-                    location.hasAccuracy() ? location.getAccuracy() : null,
-                    location.hasAltitude() ? location.getAltitude() : null,
-                    location.hasSpeed() ? location.getSpeed() : null));
+            MapStore.Fix fix = new MapStore.Fix(location.getLatitude(), location.getLongitude(), location.getTime(),
+                elapsed, segment, location.hasAccuracy() ? location.getAccuracy() : null,
+                location.hasAltitude() ? location.getAltitude() : null, location.hasSpeed() ? location.getSpeed() : null);
+            MapStore.get(this).appendFix(activeTrack, fix);
+            metrics.append(fix);
             policy.stored(position(location), elapsed);
             pointCount++;
             return true;
