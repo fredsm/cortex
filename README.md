@@ -22,7 +22,7 @@ Cortex is a personal Android workspace for Maps & GPS, Gateway, Automation, and 
 
 ## Actions
 
-Open **Actions → Choose actions** to select which shortcuts appear on the Actions screen. Cortex remembers your choices. Start and stop the Track Logger, open Track History, save or find your car, create a grouped waypoint, or save your current GPS position as a Saved Place. The location shortcuts wait for a fresh fix and use the same GPS tools and data as **Maps & GPS**.
+Open **Actions → Choose actions** to select shortcuts from the features that register them. Use **Reorder actions** and the up and down arrows to set their order. Cortex saves both your selection and order. The initial shortcuts cover Track Logger, Track History, Car Finder, grouped waypoints, and saving the current GPS position as a Saved Place.
 
 ## Build
 

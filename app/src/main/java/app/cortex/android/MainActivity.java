@@ -30,6 +30,8 @@ import app.cortex.android.maps.MapsActivity;
 
 import java.io.File;
 import java.net.URI;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 
 public final class MainActivity extends Activity {
@@ -48,9 +50,12 @@ public final class MainActivity extends Activity {
     private static final String POWER = "power";
     private static final String ADD_ONS = "add-ons";
     private static final String UPDATES = "updates";
+    private static final String ACTIONS = "actions";
+    private static final String REORDER_ACTIONS = "reorder-actions";
     private static final int INSTALL_REQUEST = 1;
 
     private final FeatureCatalog catalog = new FeatureCatalog();
+    private final ActionRegistry actions = new ActionRegistry();
     private final Runnable updateObserver = this::onUpdateChanged;
     private ScrollView scroll;
     private LinearLayout content;
@@ -120,6 +125,7 @@ public final class MainActivity extends Activity {
             case HOME -> finish();
             case POWER -> open(powerParent);
             case ADD_ONS, UPDATES -> open(SETTINGS);
+            case REORDER_ACTIONS -> open(ACTIONS);
             default -> open(HOME);
         }
     }
@@ -157,7 +163,8 @@ public final class MainActivity extends Activity {
             case POWER -> showPowerProfiles();
             case ADD_ONS -> showAddOns();
             case UPDATES -> showUpdates();
-            case "actions" -> showActions();
+            case ACTIONS -> showActions();
+            case REORDER_ACTIONS -> showActionOrder();
             default -> {
                 FeatureCatalog.Feature feature = catalog.find(screen).orElse(null);
                 if (feature == null) {
@@ -248,42 +255,89 @@ public final class MainActivity extends Activity {
         pageHeader("Actions");
         add(actionRow(GlyphView.Glyph.SETTINGS, ACCENT, "Choose actions",
             null, ACCENT_SURFACE, this::chooseActions), 16);
-        var selected = ActionRegistry.selected(this);
-        boolean hasActions = false;
-        for (ActionRegistry.Action action : ActionRegistry.all()) {
-            if (selected.contains(action.id())) {
-                add(actionRow(action.glyph(), 0xFFB7D6FF, action.title(), action.detail(), SURFACE,
-                    () -> action.run().accept(this)), 10);
-                hasActions = true;
-            }
+        List<ActionRegistry.Action> visible = actions.visible(actions.selected(this));
+        if (visible.size() > 1) {
+            add(actionRow(GlyphView.Glyph.UP, ACCENT, "Reorder actions",
+                null, SURFACE, () -> open(REORDER_ACTIONS)), 10);
         }
-        if (!hasActions) {
+        for (ActionRegistry.Action action : visible) {
+            FeatureCatalog.Feature feature = catalog.find(action.feature()).orElse(null);
+            add(actionRow(feature == null ? GlyphView.Glyph.BOLT : feature.glyph(),
+                feature == null ? ACCENT : feature.accent(), action.title(), action.detail(), SURFACE,
+                () -> action.run().accept(this)), 10);
+        }
+        if (visible.isEmpty()) {
             add(label("Choose actions to add shortcuts here.", 15, MUTED, "sans-serif"), 16);
         }
     }
 
     private void chooseActions() {
-        var actions = ActionRegistry.all();
-        var selected = new java.util.HashSet<>(ActionRegistry.selected(this));
-        String[] names = new String[actions.size()];
-        boolean[] checked = new boolean[actions.size()];
-        for (int index = 0; index < actions.size(); index++) {
-            names[index] = actions.get(index).title();
-            checked[index] = selected.contains(actions.get(index).id());
+        List<ActionRegistry.Action> choices = actions.all();
+        List<String> order = actions.selected(this);
+        var selected = new HashSet<>(order);
+        String[] names = new String[choices.size()];
+        boolean[] checked = new boolean[choices.size()];
+        for (int index = 0; index < choices.size(); index++) {
+            ActionRegistry.Action action = choices.get(index);
+            FeatureCatalog.Feature feature = catalog.find(action.feature()).orElse(null);
+            names[index] = feature == null ? action.title() : action.title() + " · " + feature.title();
+            checked[index] = selected.contains(action.id());
         }
-        new android.app.AlertDialog.Builder(this).setTitle("Choose actions")
+        new AlertDialog.Builder(this).setTitle("Choose actions")
             .setMultiChoiceItems(names, checked, (dialog, index, enabled) -> {
-                String id = actions.get(index).id();
+                String id = choices.get(index).id();
                 if (enabled) {
                     selected.add(id);
                 } else {
                     selected.remove(id);
                 }
-            }).setNeutralButton("Cancel", null)
+            }).setNegativeButton("Cancel", null)
             .setPositiveButton("Apply", (dialog, button) -> {
-                ActionRegistry.save(this, selected);
+                order.removeIf(id -> !selected.contains(id));
+                for (ActionRegistry.Action choice : choices) {
+                    if (selected.contains(choice.id()) && !order.contains(choice.id())) {
+                        order.add(choice.id());
+                    }
+                }
+                actions.save(this, order);
                 render();
             }).show();
+    }
+
+    private void showActionOrder() {
+        pageHeader("Actions");
+        heading("Reorder actions", 26, 18);
+        List<String> order = actions.selected(this);
+        List<ActionRegistry.Action> visible = actions.visible(order);
+        for (int index = 0; index < visible.size(); index++) {
+            ActionRegistry.Action action = visible.get(index);
+            LinearLayout entry = row();
+            entry.setPadding(dp(12), dp(8), dp(8), dp(8));
+            entry.setBackground(shape(SURFACE, BORDER, 15));
+            entry.addView(label(action.title(), 16, TEXT, "sans-serif-medium"),
+                new LinearLayout.LayoutParams(0, WRAP, 1));
+            String previous = index == 0 ? null : visible.get(index - 1).id();
+            String next = index == visible.size() - 1 ? null : visible.get(index + 1).id();
+            entry.addView(moveButton(action, previous, GlyphView.Glyph.UP, "up", order));
+            entry.addView(moveButton(action, next, GlyphView.Glyph.DOWN, "down", order));
+            add(entry, 8);
+        }
+    }
+
+    private View moveButton(ActionRegistry.Action action, String adjacent, GlyphView.Glyph direction,
+                            String label, List<String> order) {
+        View control = iconButton(direction, "Move " + action.title() + " " + label, () -> {
+            Collections.swap(order, order.indexOf(action.id()), order.indexOf(adjacent));
+            actions.save(this, order);
+            int currentScroll = scroll.getScrollY();
+            render();
+            scroll.post(() -> scroll.scrollTo(0, currentScroll));
+        });
+        control.setEnabled(adjacent != null);
+        if (adjacent == null) {
+            control.setAlpha(0.35f);
+        }
+        return control;
     }
 
     private void showFeature(FeatureCatalog.Feature feature) {
