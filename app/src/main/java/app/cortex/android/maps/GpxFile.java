@@ -79,11 +79,11 @@ final class GpxFile {
                     waypoints.add(new MapStore.Waypoint(0, MapStore.DEFAULT_GROUP,
                         named(point.name(), "Waypoint " + (waypoints.size() + 1)), point.latitude(),
                         point.longitude(), point.time(), point.elevation(), point.description()));
-                } else if (tag("trk")) {
-                    Track track = track(tracks.size() + 1);
+                } else if (tag("trk") || tag("rte")) {
+                    Track track = track(tracks.size() + 1, tag("rte"));
                     if (!track.fixes().isEmpty()) {
                         if (tracks.size() >= MAX_TRACKS) {
-                            throw new IOException("A GPX import can contain up to 1,000 tracks.");
+                            throw new IOException("A GPX import can contain up to 1,000 tracks and routes.");
                         }
                         tracks.add(track);
                     }
@@ -98,26 +98,26 @@ final class GpxFile {
                 }
             }
             if (waypoints.isEmpty() && tracks.isEmpty()) {
-                throw new IOException("This GPX file has no tracks or waypoints.");
+                throw new IOException("This GPX file has no tracks, routes, or waypoints.");
             }
             return new Data(waypoints, tracks);
         }
 
-        private Track track(int number) throws IOException, XmlPullParserException {
+        private Track track(int number, boolean route) throws IOException, XmlPullParserException {
             int depth = parser.getDepth();
             String name = "";
             List<MapStore.Fix> fixes = new ArrayList<>();
             while (child(depth)) {
                 if (tag("name")) {
                     name = readText();
+                } else if (route && tag("rtept")) {
+                    fixes.add(fix(point(), fixes.isEmpty()));
                 } else if (tag("trkseg")) {
                     int segmentDepth = parser.getDepth();
                     boolean start = true;
                     while (child(segmentDepth)) {
                         if (tag("trkpt")) {
-                            Point point = point();
-                            fixes.add(new MapStore.Fix(point.latitude(), point.longitude(), point.time(),
-                                null, start, null, point.elevation(), null));
+                            fixes.add(fix(point(), start));
                             start = false;
                         } else {
                             skip();
@@ -127,7 +127,12 @@ final class GpxFile {
                     skip();
                 }
             }
-            return new Track(named(name, "Imported track " + number), fixes, true);
+            return new Track(named(name, (route ? "Imported route " : "Imported track ") + number), fixes, true);
+        }
+
+        private static MapStore.Fix fix(Point point, boolean segmentStart) {
+            return new MapStore.Fix(point.latitude(), point.longitude(), point.time(), null, segmentStart,
+                null, point.elevation(), null);
         }
 
         private Point point() throws IOException, XmlPullParserException {

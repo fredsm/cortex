@@ -50,6 +50,8 @@ public final class MapsActivity extends Activity {
     private static final int NOTIFICATION_PERMISSION = 3;
     private static final int CAR_FINDER = 4;
     private static final int COLLECTIONS = 5;
+    private static final int OFFLINE_SEARCH = 6;
+    private static final int GUIDANCE_PERMISSION = 7;
     private static final int[] PLAYBACK_SPEEDS = {1, 5, 10, 25};
     private static final int SEEK_STEPS = 1_000;
     private static final ExecutorService ARCHIVE_IO = Executors.newSingleThreadExecutor();
@@ -66,6 +68,12 @@ public final class MapsActivity extends Activity {
     private Button pauseRecordingButton;
     private Button playButton;
     private Button playbackRateButton;
+    private Button guideTrackButton;
+    private Button guideCenterButton;
+    private LinearLayout guidancePanel;
+    private LinearLayout playbackControls;
+    private TextView guidanceStatus;
+    private GuidanceController guidance;
     private TextView mapStatus;
     private TextView trackStatus;
     private SeekBar timeline;
@@ -86,6 +94,10 @@ public final class MapsActivity extends Activity {
     private boolean resumed;
     private LatLng pendingFocus;
     private long waypointGroup;
+    private long guidedTrack;
+    private boolean guidanceReverse;
+    private boolean centerFirstGuidanceFix;
+    private Intent pendingSearchResult;
     private android.net.Uri pendingArchive;
 
     @Override protected void onCreate(Bundle state) {
@@ -181,10 +193,24 @@ public final class MapsActivity extends Activity {
         LinearLayout dataTools = row(content);
         button(dataTools, "Saved places", () -> openCollections(true));
         button(dataTools, "GPX files", () -> startActivity(new Intent(this, GpxExchangeActivity.class)));
+        button(dataTools, "Search", () -> startActivityForResult(new Intent(this, OfflineSearchActivity.class), OFFLINE_SEARCH));
+        guideTrackButton = button(dataTools, "Guide track", this::chooseRouteDirection);
+
+        guidancePanel = new LinearLayout(this);
+        guidancePanel.setOrientation(LinearLayout.VERTICAL);
+        guidanceStatus = label("", 15);
+        guidanceStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        guidancePanel.addView(guidanceStatus);
+        LinearLayout navigationActions = row(guidancePanel);
+        guideCenterButton = button(navigationActions, "Center GPS", this::guidanceCenterAction);
+        button(navigationActions, "Stop guidance", this::stopGuidance);
+        content.addView(guidancePanel);
+        guidance = new GuidanceController(this, this::refreshGuidance);
         trackStatus = label("Long-press the map to save a waypoint.", 13);
         content.addView(trackStatus);
 
         LinearLayout playback = row(content);
+        playbackControls = playback;
         playButton = new Button(this);
         playButton.setText("Play");
         playButton.setOnClickListener(button -> togglePlayback());
@@ -207,11 +233,18 @@ public final class MapsActivity extends Activity {
         playback.addView(timeline, new LinearLayout.LayoutParams(0, -2, 1));
         setContentView(content);
         refreshPlaybackControls();
+        restoreGuidance(state);
+        if (pendingSearchResult != null) {
+            handleSearchResult(pendingSearchResult);
+            pendingSearchResult = null;
+        }
+        refreshGuidance();
         if (started) {
             startMapView();
         }
         if (resumed) {
             view.onResume();
+            guidance.resume();
             updateView();
         }
         readArchive(pendingArchive);
@@ -235,6 +268,12 @@ public final class MapsActivity extends Activity {
             } else {
                 readArchive(data.getData());
             }
+        } else if (request == OFFLINE_SEARCH && result == RESULT_OK && data != null) {
+            if (guidance == null) {
+                pendingSearchResult = data;
+            } else {
+                handleSearchResult(data);
+            }
         } else if ((request == CAR_FINDER || request == COLLECTIONS) && result == RESULT_OK && data != null) {
             if (data.hasExtra(CollectionsActivity.MAP_GROUP)) {
                 waypointGroup = data.getLongExtra(CollectionsActivity.MAP_GROUP, 0);
@@ -244,6 +283,18 @@ public final class MapsActivity extends Activity {
                     data.getDoubleExtra(CollectionsActivity.LONGITUDE, 0));
                 focusPendingLocation();
             }
+        }
+    }
+
+    private void handleSearchResult(Intent data) {
+        double lat = data.getDoubleExtra(CollectionsActivity.LATITUDE, 0);
+        double lon = data.getDoubleExtra(CollectionsActivity.LONGITUDE, 0);
+        waypointGroup = data.getLongExtra(CollectionsActivity.MAP_GROUP, waypointGroup);
+        pendingFocus = new LatLng(lat, lon);
+        focusPendingLocation();
+        if (data.getBooleanExtra(OfflineSearchActivity.GUIDE, false)) {
+            startGuidance(data.getStringExtra(OfflineSearchActivity.NAME),
+                new GuidanceGeometry.Position(lat, lon), 0, false, null, true);
         }
     }
 
@@ -378,6 +429,10 @@ public final class MapsActivity extends Activity {
                 displayCollections(style);
                 MapStyle.parking(style, store.parking());
                 renderRoute(style);
+                if (guidance != null) {
+                    MapStyle.guidanceRoute(style, guidance.route());
+                    MapStyle.guidancePosition(style, guidance.target(), guidance.current(), guidance.aim());
+                }
                 if (focusArchive && archive != null) {
                     center(archive.center(), archive.zoom());
                     centered = true;
@@ -476,6 +531,126 @@ public final class MapsActivity extends Activity {
             }
         } else if (request == NOTIFICATION_PERMISSION) {
             startRecording();
+        } else if (request == GUIDANCE_PERMISSION && guidance != null) {
+            guidance.attemptLocation();
+        }
+    }
+
+    private void chooseRouteDirection() {
+        if (selectedTrack == 0 || route.size() < 2) {
+            return;
+        }
+        long track = selectedTrack;
+        new AlertDialog.Builder(this).setTitle("Follow saved track")
+            .setItems(new String[]{"Forward", "Reverse"}, (dialog, direction) -> guideTrack(track, direction == 1, true))
+            .setNegativeButton("Cancel", null).show();
+    }
+
+    private void guideTrack(long track, boolean reverse, boolean prompt) {
+        List<MapStore.Fix> fixes = store.fixes(track);
+        TrackTimeline timeline = new TrackTimeline(fixes, store.isImportedTrack(track));
+        List<List<GuidanceGeometry.Position>> paths = new java.util.ArrayList<>();
+        for (TrackTimeline.Segment segment : timeline.segments) {
+            List<GuidanceGeometry.Position> points = new java.util.ArrayList<>();
+            for (int i = segment.start(); i < segment.end(); i++) {
+                MapStore.Fix point = fixes.get(i);
+                points.add(new GuidanceGeometry.Position(point.latitude(), point.longitude()));
+            }
+            paths.add(points);
+        }
+        GuidanceGeometry.Route plan = new GuidanceGeometry.Route(paths, reverse);
+        if (!plan.usable()) {
+            if (prompt) {
+                message("This track needs two distinct points in a continuous segment for guidance.");
+            }
+            return;
+        }
+        String title = store.tracks().stream().filter(item -> item.id() == track)
+            .findFirst().map(MapStore.Track::title).orElse("Saved track");
+        startGuidance(title, plan.destination(), track, reverse, plan, prompt);
+    }
+
+    private void startGuidance(String name, GuidanceGeometry.Position destination, long track, boolean reverse,
+                               GuidanceGeometry.Route route, boolean prompt) {
+        pausePlayback();
+        guidedTrack = track;
+        guidanceReverse = reverse;
+        centerFirstGuidanceFix = true;
+        guidance.guide(name == null ? "Destination" : name, destination, route);
+        refreshGuidance();
+        updateGuidanceRoute();
+        if (prompt && !guidance.hasPermission()) {
+            requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION},
+                GUIDANCE_PERMISSION);
+        }
+    }
+
+    private void restoreGuidance(Bundle state) {
+        if (state == null || !state.containsKey("guidance_name")) {
+            return;
+        }
+        long track = state.getLong("guidance_track");
+        if (track != 0) {
+            guideTrack(track, state.getBoolean("guidance_reverse"), false);
+        } else {
+            startGuidance(state.getString("guidance_name"),
+                new GuidanceGeometry.Position(state.getDouble("guidance_lat"), state.getDouble("guidance_lon")),
+                0, false, null, false);
+        }
+    }
+
+    private void stopGuidance() {
+        guidance.stop();
+        guidedTrack = 0;
+        updateGuidanceRoute();
+    }
+
+    private void guidanceCenterAction() {
+        if (!guidance.hasPermission()) {
+            requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION},
+                GUIDANCE_PERMISSION);
+        } else if (!guidance.gpsEnabled()) {
+            try {
+                startActivity(new Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS));
+            } catch (android.content.ActivityNotFoundException unavailable) {
+                message("Enable location in Android Settings.");
+            }
+        } else {
+            centerOnGuidanceFix();
+        }
+    }
+
+    private void centerOnGuidanceFix() {
+        GuidanceGeometry.Position position = guidance.current();
+        if (position != null && map != null) {
+            centerFirstGuidanceFix = false;
+            pendingFocus = new LatLng(Math.max(-85.05, Math.min(85.05, position.latitude())), position.longitude());
+            focusPendingLocation();
+        }
+    }
+
+    private void refreshGuidance() {
+        boolean guiding = guidance.active();
+        guidancePanel.setVisibility(guiding ? View.VISIBLE : View.GONE);
+        playbackControls.setVisibility(guiding ? View.GONE : View.VISIBLE);
+        if (guiding) {
+            String mode = guidance.route() == null ? "Direct to " : guidanceReverse ? "Reverse · " : "Following ";
+            guidanceStatus.setText(mode + guidance.name() + "\n" + guidance.status());
+            boolean ready = guidance.hasPermission() && guidance.gpsEnabled();
+            guideCenterButton.setText(ready ? "Center GPS" : "Enable GPS");
+            guideCenterButton.setEnabled(!ready || guidance.current() != null);
+            if (centerFirstGuidanceFix && guidance.current() != null) {
+                centerOnGuidanceFix();
+            }
+        }
+        if (map != null) {
+            map.getStyle(style -> MapStyle.guidancePosition(style, guidance.target(), guidance.current(), guidance.aim()));
+        }
+    }
+
+    private void updateGuidanceRoute() {
+        if (map != null) {
+            map.getStyle(style -> MapStyle.guidanceRoute(style, guidance.route()));
         }
     }
 
@@ -682,6 +857,7 @@ public final class MapsActivity extends Activity {
 
     private void refreshPlaybackControls() {
         boolean canPlay = selectedTrack != 0 && duration() > 0;
+        guideTrackButton.setVisibility(selectedTrack != 0 && route.size() >= 2 ? View.VISIBLE : View.GONE);
         playButton.setEnabled(canPlay);
         playButton.setText(playbackStarted < 0 ? "Play" : "Pause");
         playbackRateButton.setText(playbackSpeed + "×");
@@ -746,6 +922,7 @@ public final class MapsActivity extends Activity {
         resumed = true;
         if (view != null) {
             view.onResume();
+            guidance.resume();
             if (map != null) {
                 map.getStyle(style -> {
                     displayCollections(style);
@@ -761,6 +938,7 @@ public final class MapsActivity extends Activity {
         handler.removeCallbacks(tick);
         pausePlayback();
         if (view != null) {
+            guidance.pause();
             view.onPause();
         }
         super.onPause();
@@ -800,5 +978,12 @@ public final class MapsActivity extends Activity {
         state.putInt("playback_speed", playbackSpeed);
         state.putBoolean("map_centered", centered);
         state.putLong("waypoint_group", waypointGroup);
+        if (guidance != null && guidance.active()) {
+            state.putString("guidance_name", guidance.name());
+            state.putDouble("guidance_lat", guidance.target().latitude());
+            state.putDouble("guidance_lon", guidance.target().longitude());
+            state.putLong("guidance_track", guidedTrack);
+            state.putBoolean("guidance_reverse", guidanceReverse);
+        }
     }
 }

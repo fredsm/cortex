@@ -13,6 +13,7 @@ import org.maplibre.geojson.MultiLineString;
 import org.maplibre.geojson.Point;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -43,10 +44,15 @@ final class MapStyle {
             sources.put("offline", source);
         }
         overlay(sources, layers, "track", "line", new JSONObject().put("line-color", "#5BD8FF").put("line-width", 4));
+        overlay(sources, layers, "guidance-route", "line", new JSONObject().put("line-color", "#F5C661").put("line-width", 5));
+        overlay(sources, layers, "guidance-line", "line", new JSONObject().put("line-color", "#F5C661")
+            .put("line-width", 3).put("line-dasharray", new JSONArray().put(2).put(2)));
         overlay(sources, layers, "waypoints", "circle", pointPaint("#CEF57A", 7));
         overlay(sources, layers, "places", "circle", pointPaint("#FF97BF", 8));
         overlay(sources, layers, "parking", "circle", pointPaint("#BD9CFF", 9));
         overlay(sources, layers, "playhead", "circle", pointPaint("#FFB66C", 8));
+        overlay(sources, layers, "guidance-target", "circle", pointPaint("#F5C661", 9));
+        overlay(sources, layers, "guidance-fix", "circle", pointPaint("#5BD8FF", 7));
         return new Style.Builder().fromJson(new JSONObject().put("version", 8).put("sources", sources)
             .put("layers", layers).toString());
     }
@@ -151,6 +157,62 @@ final class MapStyle {
             source.setGeoJson(FeatureCollection.fromFeatures(Collections.emptyList()));
         } else {
             source.setGeoJson(Feature.fromGeometry(point(fix)));
+        }
+    }
+
+    static void guidanceRoute(Style style, GuidanceGeometry.Route route) {
+        List<List<Point>> lines = new ArrayList<>();
+        if (route != null) {
+            int total = route.paths().stream().mapToInt(List::size).sum();
+            int stride = Math.max(1, total / 5_000);
+            for (List<GuidanceGeometry.Position> path : route.paths()) {
+                List<GuidanceGeometry.Position> display = new ArrayList<>();
+                for (int index = 0; index < path.size() - 1; index += stride) {
+                    display.add(path.get(index));
+                }
+                display.add(path.get(path.size() - 1));
+                addGuidanceLines(lines, display);
+            }
+        }
+        setGuidanceLines(style, "guidance-route", lines);
+    }
+
+    static void guidancePosition(Style style, GuidanceGeometry.Position target,
+                                 GuidanceGeometry.Position fix, GuidanceGeometry.Position aim) {
+        setGuidancePoint(style, "guidance-target", target);
+        setGuidancePoint(style, "guidance-fix", fix);
+        List<List<Point>> lines = new ArrayList<>();
+        if (fix != null && aim != null) {
+            addGuidanceLines(lines, Arrays.asList(fix, aim));
+        }
+        setGuidanceLines(style, "guidance-line", lines);
+    }
+
+    private static void addGuidanceLines(List<List<Point>> lines, List<GuidanceGeometry.Position> path) {
+        for (List<GuidanceGeometry.Position> section : GuidanceGeometry.splitAtDateline(path)) {
+            List<Point> points = new ArrayList<>();
+            for (GuidanceGeometry.Position position : section) {
+                points.add(Point.fromLngLat(position.longitude(), position.latitude()));
+            }
+            lines.add(points);
+        }
+    }
+
+    private static void setGuidanceLines(Style style, String id, List<List<Point>> lines) {
+        GeoJsonSource source = style.getSourceAs(id);
+        if (lines.isEmpty()) {
+            source.setGeoJson(FeatureCollection.fromFeatures(Collections.emptyList()));
+        } else {
+            source.setGeoJson(Feature.fromGeometry(MultiLineString.fromLngLats(lines)));
+        }
+    }
+
+    private static void setGuidancePoint(Style style, String id, GuidanceGeometry.Position position) {
+        GeoJsonSource source = style.getSourceAs(id);
+        if (position == null) {
+            source.setGeoJson(FeatureCollection.fromFeatures(Collections.emptyList()));
+        } else {
+            source.setGeoJson(Feature.fromGeometry(Point.fromLngLat(position.longitude(), position.latitude())));
         }
     }
 

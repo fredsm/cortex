@@ -36,6 +36,7 @@ final class MapStore extends SQLiteOpenHelper {
     }
     record Place(long id, String name, double latitude, double longitude, String category,
                  String address, String notes, boolean favorite) {}
+    record SearchResult(String name, double latitude, double longitude, String detail, long group) {}
     record Parking(double latitude, double longitude, long time, float accuracy) {}
 
     private static MapStore instance;
@@ -308,7 +309,7 @@ final class MapStore extends SQLiteOpenHelper {
     }
 
     List<Place> places(boolean favoritesOnly, String search) {
-        String pattern = "%" + search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
+        String pattern = "%" + escapeLike(search) + "%";
         List<Place> result = new ArrayList<>();
         String favorites = favoritesOnly ? "favorite=1 AND " : "";
         try (Cursor rows = getReadableDatabase().rawQuery("SELECT id, name, lat, lon, category, address, notes, favorite "
@@ -321,6 +322,39 @@ final class MapStore extends SQLiteOpenHelper {
             }
         }
         return result;
+    }
+
+    List<SearchResult> search(String query, int scope) {
+        String escaped = escapeLike(query);
+        String anywhere = "%" + escaped + "%";
+        String scopeFilter = switch (scope) {
+            case 1 -> "kind=1 AND ";
+            case 2 -> "kind=2 AND ";
+            default -> "";
+        };
+        List<SearchResult> results = new ArrayList<>();
+        try (Cursor rows = getReadableDatabase().rawQuery(
+            "WITH catalog(name, lat, lon, detail, notes, preferred, kind, group_id, item_id) AS ("
+                + "SELECT name, lat, lon, trim(category || ' ' || address), notes, favorite, 1, 0, id FROM saved_places "
+                + "UNION ALL SELECT w.name, w.lat, w.lon, COALESCE(g.name, 'Default'), w.description, 0, 2, "
+                + "COALESCE(w.group_id, 1), w.id FROM waypoints w LEFT JOIN waypoint_groups g ON w.group_id=g.id) "
+                + "SELECT name, lat, lon, detail, kind, group_id FROM catalog WHERE " + scopeFilter
+                + "(name LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\' OR notes LIKE ? ESCAPE '\\') "
+                + "ORDER BY CASE WHEN name=? COLLATE NOCASE THEN 0 WHEN name LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END, "
+                + "preferred DESC, name COLLATE NOCASE, kind, item_id LIMIT 100",
+            new String[]{anywhere, anywhere, anywhere, query, escaped + "%"})) {
+            while (rows.moveToNext()) {
+                String kind = rows.getInt(4) == 1 ? "Saved place" : "Waypoint";
+                String detail = rows.getString(3);
+                results.add(new SearchResult(rows.getString(0), rows.getDouble(1), rows.getDouble(2),
+                    detail.isEmpty() ? kind : kind + " · " + detail, rows.getLong(5)));
+            }
+        }
+        return results;
+    }
+
+    private static String escapeLike(String value) {
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
     }
 
     void savePlace(Place place) {
