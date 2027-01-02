@@ -66,7 +66,7 @@ final class WaypointSessions {
         });
     }
 
-    private static void finish(Activity activity, MapStore store, MapStore.WaypointSession active, Runnable changed) {
+    static void finish(Activity activity, MapStore store, MapStore.WaypointSession active, Runnable changed) {
         try {
             store.finishWaypointSession(active.id());
             changed.run();

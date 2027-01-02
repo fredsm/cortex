@@ -31,6 +31,8 @@ import java.util.concurrent.Future;
 
 public final class OfflineSearchActivity extends Activity {
     static final String NAME = "destination_name";
+    static final String DESTINATION = "select_destination";
+    static final String PERSONAL = "personal_search";
     static final String GUIDE = "start_guidance";
     static final String ROUTE = "calculate_offline_route";
     private static final ExecutorService SEARCH_IO = Executors.newFixedThreadPool(2);
@@ -56,10 +58,10 @@ public final class OfflineSearchActivity extends Activity {
         scope = new Spinner(this);
         scope.setContentDescription("Search scope");
         ArrayAdapter<String> scopes = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
-            new String[]{"All local sources", "Saved places", "Waypoints", "Map data"});
+            new String[]{"All local sources", "Saved places", "Waypoints", "Map data", "Personal locations"});
         scopes.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         scope.setAdapter(scopes);
-        scope.setSelection(state == null ? 0 : state.getInt("scope"));
+        scope.setSelection(state == null ? getIntent().getBooleanExtra(PERSONAL, false) ? 4 : 0 : state.getInt("scope"));
         content.addView(scope);
         LinearLayout actions = new LinearLayout(this);
         content.addView(actions);
@@ -116,7 +118,7 @@ public final class OfflineSearchActivity extends Activity {
         }
         boolean geographic = (filter == 0 || filter == 3) && !query.isEmpty() && coordinate == null;
         remote.setEnabled(geographic && endpoint == null);
-        publish(saved, geographic ? endpoint == null ? "Searching local indexes…" : "Searching remote provider…" : "");
+        publish(saved, geographic ? endpoint == null ? "Searching local indexesâ€¦" : "Searching remote providerâ€¦" : "");
         if (!geographic) {
             return;
         }
@@ -138,7 +140,7 @@ public final class OfflineSearchActivity extends Activity {
             if (endpoint != null && !Thread.currentThread().isInterrupted()) {
                 try {
                     for (RemoteMaps.Hit hit : RemoteMaps.search(endpoint, query)) {
-                        String detail = hit.detail().isEmpty() ? "Remote result" : "Remote · " + hit.detail();
+                        String detail = hit.detail().isEmpty() ? "Remote result" : "Remote Â· " + hit.detail();
                         matches.add(new MapStore.SearchResult(hit.name(), hit.latitude(), hit.longitude(), detail, 0));
                     }
                 } catch (IOException failure) {
@@ -201,14 +203,15 @@ public final class OfflineSearchActivity extends Activity {
         String coordinates = String.format(Locale.US, "%.6f, %.6f", item.latitude(), item.longitude());
         new AlertDialog.Builder(this).setTitle(item.name()).setMessage(item.detail() + "\n" + coordinates)
             .setPositiveButton("Plan route", (dialog, button) -> returnResult(item, false, true))
-            .setNeutralButton("Show on map", (dialog, button) -> returnResult(item, false, false))
+            .setNeutralButton(getIntent().getBooleanExtra(DESTINATION, false) ? "Set destination" : "Show on map",
+                (dialog, button) -> returnResult(item, false, false))
             .setNegativeButton("Guide directly", (dialog, button) -> returnResult(item, true, false)).show();
     }
 
     private void returnResult(MapStore.SearchResult item, boolean guide, boolean route) {
         Intent result = new Intent().putExtra(CollectionsActivity.LATITUDE, item.latitude())
             .putExtra(CollectionsActivity.LONGITUDE, item.longitude()).putExtra(NAME, item.name()).putExtra(GUIDE, guide)
-            .putExtra(ROUTE, route);
+            .putExtra(ROUTE, route).putExtra(DESTINATION, getIntent().getBooleanExtra(DESTINATION, false));
         if (item.group() != 0) {
             result.putExtra(CollectionsActivity.MAP_GROUP, item.group());
         }

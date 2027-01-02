@@ -124,6 +124,12 @@ public final class GpsToolsActivity extends Activity implements LocationListener
         heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         details = text("", 17);
         details.setPadding(dp(6), dp(20), dp(6), dp(20));
+        if (car) {
+            title.setTextColor(0xFFA0F7BC);
+            details.setGravity(Gravity.CENTER);
+            Button history = button(row(content), "Parking history", this::showParkingHistory);
+            CollectionsActivity.styleToolButton(history, 0xFF214863);
+        }
         content.addView(details);
         LinearLayout actions = row(content);
         start = button(actions, "Start GPS", () -> begin(car ? Session.SAVE : isCapture(shortcut) ? shortcut : Session.LIVE));
@@ -137,7 +143,13 @@ public final class GpsToolsActivity extends Activity implements LocationListener
         map = button(savedTools, "Show on map", this::showParkingOnMap);
         clear = button(savedTools, "Clear parking", this::confirmClear);
         if (car) {
-            button(row(content), "Parking history", this::showParkingHistory);
+            CollectionsActivity.styleToolButton(start, 0xFF397D68);
+        } else if (!isCapture(shortcut)) {
+            LinearLayout shortcuts = row(content);
+            CollectionsActivity.rowButton(shortcuts, "GPS Tools", this::finish);
+            CollectionsActivity.rowButton(shortcuts, "GPS Details", () ->
+                new AlertDialog.Builder(this).setTitle("GPS Details").setMessage(gpsDetails())
+                    .setPositiveButton("Close", null).show());
         }
         setContentView(scroll);
         refresh();
@@ -278,7 +290,7 @@ public final class GpsToolsActivity extends Activity implements LocationListener
     private void refresh() {
         boolean canStart = !listening || !manager.isProviderEnabled(LocationManager.GPS_PROVIDER);
         start.setEnabled(car ? session != Session.SAVE || canStart : canStart);
-        updateText(start, car ? parking == null ? "Save parking" : "Update parking"
+        updateText(start, car ? parking == null ? "Save car location" : "Update car location"
             : isCapture(shortcut) ? "Get GPS fix" : "Start GPS");
         find.setVisibility(car && parking != null ? Button.VISIBLE : Button.GONE);
         find.setEnabled(session != Session.FIND || canStart);
@@ -286,7 +298,18 @@ public final class GpsToolsActivity extends Activity implements LocationListener
         updateText(stop, session == Session.SAVE || isCapture(session) ? "Cancel" : "Stop GPS");
         map.setVisibility(car && parking != null ? Button.VISIBLE : Button.GONE);
         clear.setVisibility(car && parking != null ? Button.VISIBLE : Button.GONE);
-        updateText(details, car ? parkingDetails() : gpsDetails());
+        if (car) {
+            updateText(details, parkingDetails());
+        } else if (isCapture(shortcut)) {
+            updateText(details, gpsDetails());
+        } else {
+            String satellites = visibleSatellites < 0 ? "—" : usedSatellites + " / " + visibleSatellites;
+            String accuracy = fix == null || !fix.hasAccuracy() ? "—"
+                : String.format(Locale.getDefault(), "±%.0f m", fix.getAccuracy());
+            String position = fix == null ? "—" : coordinates(fix.getLatitude(), fix.getLongitude());
+            updateText(details, "Fix  " + receiverStatus() + "\nUsed / visible  " + satellites
+                + "\nAccuracy  " + accuracy + "\nCoordinates  " + position);
+        }
     }
 
     private static void updateText(TextView view, String value) {

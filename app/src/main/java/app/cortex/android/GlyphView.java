@@ -7,7 +7,7 @@ import android.graphics.Path;
 import android.view.View;
 
 final class GlyphView extends View {
-    enum Glyph { MAP, GATEWAY, BOLT, BLUETOOTH, SETTINGS, ADD_ONS, UPDATE, BACK, NEXT, CHECK, UP, DOWN }
+    enum Glyph { MAP, GATEWAY, BOLT, BLUETOOTH, SETTINGS, ADD_ONS, UPDATE, BACK, NEXT, CHECK, ADD }
 
     private final Glyph glyph;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -32,8 +32,10 @@ final class GlyphView extends View {
         canvas.translate((getWidth() - size) / 2, (getHeight() - size) / 2);
         canvas.scale(size / 24, size / 24);
         switch (glyph) {
-            case UP -> line(canvas, 5, 15, 12, 8, 19, 15);
-            case DOWN -> line(canvas, 5, 9, 12, 16, 19, 9);
+            case ADD -> {
+                line(canvas, 5, 12, 19, 12);
+                line(canvas, 12, 5, 12, 19);
+            }
             case MAP -> {
                 line(canvas, 3, 5, 9, 3, 15, 5, 21, 3, 21, 19, 15, 21, 9, 19, 3, 21, 3, 5);
                 line(canvas, 9, 3, 9, 19);

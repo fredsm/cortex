@@ -82,7 +82,13 @@ public final class MapsActivity extends Activity {
     private List<MapSampling.Sample> layerPlayback = List.of();
     private boolean playingLayers;
     private boolean playheadVisible;
-    private boolean layerPlaybackAvailable;
+    private int layerMarkerCount;
+    private Button searchControl;
+    private Button destinationControl;
+    private Button recenterControl;
+    private View zoomControls;
+    private LatLng destinationPin;
+    private java.util.function.Consumer<LatLng> mapPicker;
     private int layerRevision;
     private long renderedLiveTrack;
     private int renderedLiveCount;
@@ -211,6 +217,10 @@ public final class MapsActivity extends Activity {
             }
         }
         playbackSpeed = state == null ? 10 : state.getInt("playback_speed_tenths", 10);
+        if (state != null && state.containsKey("destination_lat")) {
+            destinationPin = new LatLng(state.getDouble("destination_lat"), state.getDouble("destination_lon"));
+        }
+        followGps = mapOption("follow");
         centered = state != null && state.getBoolean("map_centered");
         waypointGroup = state == null ? 0 : state.getLong("waypoint_group");
         waypointSession = state == null ? getIntent().getLongExtra(WaypointSessions.EXTRA_SESSION, 0)
@@ -264,17 +274,18 @@ public final class MapsActivity extends Activity {
         libraryButton = mapButton("Data", "Data", this::showDataMenu);
         header.addView(libraryButton, new LinearLayout.LayoutParams(dp(58), dp(48)));
 
-        LinearLayout mapTools = new LinearLayout(this);
-        mapTools.setGravity(Gravity.CENTER);
-        var toolPosition = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        toolPosition.topMargin = dp(70);
-        canvas.addView(mapTools, toolPosition);
-        mapTools.addView(mapButton("Search", "Search", () ->
-            startActivityForResult(new Intent(this, OfflineSearchActivity.class), OFFLINE_SEARCH)),
-            new LinearLayout.LayoutParams(dp(104), dp(44)));
-        var layersSize = new LinearLayout.LayoutParams(dp(78), dp(44));
-        layersSize.setMarginStart(dp(8));
-        mapTools.addView(mapButton("Layers", "Layers", this::chooseLayers), layersSize);
+        var searchPosition = new FrameLayout.LayoutParams(dp(124), dp(44), Gravity.TOP | Gravity.END);
+        searchPosition.topMargin = dp(66);
+        searchPosition.setMarginEnd(dp(70));
+        searchControl = mapButton("Search", "Search", this::openSearch);
+        searchControl.setBackground(floatingBackground(23, 0x80172A38));
+        canvas.addView(searchControl, searchPosition);
+        var destinationPlacement = new FrameLayout.LayoutParams(dp(48), dp(44), Gravity.TOP | Gravity.END);
+        destinationPlacement.topMargin = dp(66);
+        destinationPlacement.setMarginEnd(dp(12));
+        destinationControl = mapButton("◇", "Destination", this::showDestinationMenu);
+        destinationControl.setBackground(floatingBackground(23, 0x80172A38));
+        canvas.addView(destinationControl, destinationPlacement);
 
         LinearLayout cameraActions = new LinearLayout(this);
         cameraActions.setOrientation(LinearLayout.VERTICAL);
@@ -282,9 +293,20 @@ public final class MapsActivity extends Activity {
         var cameraPlacement = new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL);
         cameraPlacement.setMarginEnd(dp(12));
         canvas.addView(cameraActions, cameraPlacement);
-        cameraButton(cameraActions, "+", "Zoom in", () -> zoom(1));
+        Button layersControl = mapButton("", "Layers", this::chooseLayers);
+        var layersIcon = getDrawable(app.cortex.android.R.drawable.ic_map_layers);
+        layersIcon.setBounds(0, 0, dp(26), dp(26));
+        layersControl.setCompoundDrawables(null, layersIcon, null, null);
+        layersControl.setPadding(0, dp(11), 0, 0);
+        cameraActions.addView(layersControl, new LinearLayout.LayoutParams(dp(48), dp(48)));
+
+        LinearLayout zoomPanel = new LinearLayout(this);
+        zoomPanel.setOrientation(LinearLayout.VERTICAL);
+        zoomControls = zoomPanel;
+        cameraActions.addView(zoomPanel);
+        cameraButton(zoomPanel, "+", "Zoom in", () -> zoom(1));
         FrameLayout zoomRail = new FrameLayout(this);
-        cameraActions.addView(zoomRail, new LinearLayout.LayoutParams(dp(48), dp(112)));
+        zoomPanel.addView(zoomRail, new LinearLayout.LayoutParams(dp(48), dp(174)));
         zoomSlider = new SeekBar(this);
         zoomSlider.setMax(220);
         zoomSlider.setRotation(-90);
@@ -292,7 +314,7 @@ public final class MapsActivity extends Activity {
         zoomSlider.setProgressTintList(ColorStateList.valueOf(0xFF65D5EF));
         zoomSlider.setThumbTintList(ColorStateList.valueOf(0xFF65D5EF));
         zoomSlider.setProgressBackgroundTintList(ColorStateList.valueOf(0xA02F434F));
-        zoomRail.addView(zoomSlider, new FrameLayout.LayoutParams(dp(112), dp(44), Gravity.CENTER));
+        zoomRail.addView(zoomSlider, new FrameLayout.LayoutParams(dp(174), dp(44), Gravity.CENTER));
         zoomSlider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onStartTrackingTouch(SeekBar bar) {}
             @Override public void onStopTrackingTouch(SeekBar bar) {}
@@ -302,12 +324,13 @@ public final class MapsActivity extends Activity {
                 }
             }
         });
-        cameraButton(cameraActions, "−", "Zoom out", () -> zoom(-1));
+        cameraButton(zoomPanel, "−", "Zoom out", () -> zoom(-1));
         cameraButton(cameraActions, "N", "Reset map to north", this::northUp);
 
         playButton = mapButton("Play layers", "Play layers", this::togglePlayback);
         placeMapButton(canvas, playButton, Gravity.START | Gravity.BOTTOM, 12);
-        placeMapButton(canvas, mapButton("◎", "Center on current GPS", this::locate),
+        recenterControl = mapButton("◎", "Center on current GPS", this::locate);
+        placeMapButton(canvas, recenterControl,
             Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM, 0);
         importButton = mapButton("☰", "Menu", this::showMapMenu);
         placeMapButton(canvas, importButton, Gravity.END | Gravity.BOTTOM, 12);
@@ -325,9 +348,18 @@ public final class MapsActivity extends Activity {
                 refreshMapPosition();
                 scheduleVectorLabels();
             });
-            map.addOnMapClickListener(this::showPersonalMapPin);
+            map.addOnMapClickListener(point -> {
+                if (mapPicker != null) {
+                    var pick = mapPicker;
+                    mapPicker = null;
+                    pick.accept(point);
+                    return true;
+                }
+                return showPersonalMapPin(point);
+            });
+            applyMapOptions();
             map.addOnMapLongClickListener(point -> {
-                saveMapPin(point);
+                showLocationMenu(point);
                 return true;
             });
             loadStyle(state == null);
@@ -427,8 +459,12 @@ public final class MapsActivity extends Activity {
     }
 
     private RippleDrawable floatingBackground(int radius) {
+        return floatingBackground(radius, 0xCC172A38);
+    }
+
+    private RippleDrawable floatingBackground(int radius, int color) {
         GradientDrawable shape = new GradientDrawable();
-        shape.setColor(0xCC172A38);
+        shape.setColor(color);
         shape.setCornerRadius(dp(radius));
         shape.setStroke(dp(1), 0x4479ADC5);
         return new RippleDrawable(ColorStateList.valueOf(0x4479D9F0), shape, null);
@@ -446,8 +482,12 @@ public final class MapsActivity extends Activity {
         }
         CameraPosition camera = map.getCameraPosition();
         LatLng point = camera.target;
-        mapPosition.setText(String.format(Locale.US, "%.5f, %.5f · z%.0f",
-            point.getLatitude(), point.getLongitude(), camera.zoom));
+        boolean coords = mapOption("coords");
+        boolean level = mapOption("level");
+        mapPosition.setVisibility(coords || level ? View.VISIBLE : View.GONE);
+        String position = coords ? String.format(Locale.US, "%.5f, %.5f", point.getLatitude(), point.getLongitude()) : "";
+        mapPosition.setText(position + (coords && level ? " · " : "")
+            + (level ? String.format(Locale.US, "z%.0f", camera.zoom) : ""));
         zoomSlider.setProgress((int) Math.round(camera.zoom * 10));
     }
 
@@ -483,64 +523,160 @@ public final class MapsActivity extends Activity {
     }
 
     private void showMapMenu() {
-        String[] names = {"Map library", "Import PMTiles", "Waypoints", "Saved places", "Live GPS", "Car Finder",
-            "Track & waypoint files", "Recording interval", "Save pin at map center",
-            "Save live GPS position", followGps ? "Stop following GPS" : "Follow GPS", "Track Logger", "Track history",
-            "Live waypoints"};
-        showMapChoices("Maps menu", names, item -> {
-            switch (item) {
-                case 0 -> showLibrary();
-                case 1 -> chooseArchive();
-                case 2 -> openCollections(false);
-                case 3 -> openCollections(true);
-                case 4 -> startActivity(new Intent(this, GpsToolsActivity.class));
-                case 5 -> startActivityForResult(new Intent(this, GpsToolsActivity.class)
-                    .putExtra(GpsToolsActivity.CAR_MODE, true), CAR_FINDER);
-                case 6 -> startActivity(new Intent(this, GpxExchangeActivity.class));
-                case 7 -> chooseRecordingInterval();
-                case 8 -> {
-                    if (map != null && map.getCameraPosition().target != null) {
-                        saveMapPin(map.getCameraPosition().target);
-                    }
+        showMapChoices("Maps menu", new String[]{"Search", "Destination", "Route", "Layers", "Map Manager", "Map Settings"},
+            item -> {
+                switch (item) {
+                    case 0 -> openSearch();
+                    case 1 -> showDestinationMenu();
+                    case 2 -> routeToDestination();
+                    case 3 -> chooseLayers();
+                    case 4 -> showDataMenu();
+                    case 5 -> showMapSettings();
+                    default -> { }
                 }
-                case 9 -> {
-                    if (currentPosition() == null) {
-                        locate();
-                    } else {
-                        saveMapPin(new LatLng(livePosition.latitude(), livePosition.longitude()), latestMapFix);
-                    }
+            });
+    }
+
+    private void openSearch() {
+        startActivityForResult(new Intent(this, OfflineSearchActivity.class), OFFLINE_SEARCH);
+    }
+
+    private void showDestinationMenu() {
+        List<String> names = new ArrayList<>();
+        List<Runnable> commands = new ArrayList<>();
+        if (destinationPin != null) {
+            names.addAll(List.of("Direct navigation", "Calculate route", "Save destination", "Clear destination"));
+            commands.addAll(List.of(
+                () -> startGuidance("Destination", destinationPosition(), 0, false, null, true),
+                this::routeToDestination,
+                () -> startActivityForResult(CollectionsActivity.newPlace(this, destinationPin.getLatitude(),
+                    destinationPin.getLongitude(), null), COLLECTIONS),
+                this::stopGuidance));
+        }
+        names.addAll(List.of("Search location", "Saved Places", "Personal search", "Pin map center",
+            "Pick on map", "Enter coordinates"));
+        commands.addAll(List.of(() -> searchDestination(false), () -> openCollections(true),
+            () -> searchDestination(true),
+            () -> { if (map != null) setDestination(map.getCameraPosition().target); },
+            () -> pickMapPoint(this::setDestination), this::enterDestinationCoordinates));
+        showMapChoices("Destination", names.toArray(new String[0]), item -> commands.get(item).run(), this::showMapMenu);
+    }
+
+    private void searchDestination(boolean personal) {
+        startActivityForResult(new Intent(this, OfflineSearchActivity.class)
+            .putExtra(OfflineSearchActivity.DESTINATION, true)
+            .putExtra(OfflineSearchActivity.PERSONAL, personal), OFFLINE_SEARCH);
+    }
+
+    private void pickMapPoint(java.util.function.Consumer<LatLng> action) {
+        mapPicker = action;
+        message("Tap a location on the map.");
+    }
+
+    private void enterDestinationCoordinates() {
+        var input = new android.widget.EditText(this);
+        input.setSingleLine(true);
+        input.setHint("35.0, -80.0");
+        var dialog = new AlertDialog.Builder(this).setTitle("Enter latitude, longitude").setView(input)
+            .setNegativeButton("Back", (window, which) -> showDestinationMenu())
+            .setPositiveButton("Set destination", null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
+            try {
+                String[] pieces = input.getText().toString().split(",", -1);
+                if (pieces.length != 2) throw new NumberFormatException();
+                double lat = Double.parseDouble(pieces[0]);
+                double lon = Double.parseDouble(pieces[1]);
+                if (!Double.isFinite(lat) || !Double.isFinite(lon) || Math.abs(lat) > 85.05 || Math.abs(lon) > 180) {
+                    throw new NumberFormatException();
                 }
-                case 10 -> {
-                    followGps = !followGps;
-                    if (followGps) {
-                        locate();
-                    } else {
-                        centerNextFix = false;
-                        watchLocation();
-                    }
-                }
-                case 11 -> startActivity(new Intent(this, TrackLoggerActivity.class));
-                case 12 -> showTracks();
-                case 13 -> WaypointSessions.manage(this, store, waypointGroup, this::refreshCollections);
-                default -> { }
+                setDestination(new LatLng(lat, lon));
+                center(destinationPin, map == null ? 14 : Math.max(14, map.getCameraPosition().zoom));
+                dialog.dismiss();
+            } catch (NumberFormatException invalid) {
+                input.setError("Enter map coordinates as latitude, longitude.");
             }
         });
     }
 
-    private void chooseRecordingInterval() {
-        TrackTools.chooseInterval(this, () -> {});
+    private GuidanceGeometry.Position destinationPosition() {
+        return new GuidanceGeometry.Position(destinationPin.getLatitude(), destinationPin.getLongitude());
+    }
+
+    private void setDestination(LatLng pin) {
+        if (pin == null) return;
+        stopGuidance();
+        destinationPin = pin;
+        refreshDestination();
+    }
+
+    private void refreshDestination() {
+        if (map != null) map.getStyle(this::renderGuidancePosition);
+    }
+
+    private void routeToDestination() {
+        if (destinationPin == null) {
+            showDestinationMenu();
+            return;
+        }
+        startActivityForResult(new Intent(this, OfflineRoutingActivity.class)
+            .putExtra(OfflineRoutingActivity.TARGET_NAME, "Destination")
+            .putExtra(CollectionsActivity.LATITUDE, destinationPin.getLatitude())
+            .putExtra(CollectionsActivity.LONGITUDE, destinationPin.getLongitude()), OFFLINE_ROUTE);
+    }
+
+    private boolean mapOption(String key) {
+        return getSharedPreferences("map_controls", MODE_PRIVATE).getBoolean(key, !key.equals("follow") && !key.equals("smooth"));
+    }
+
+    private void showMapSettings() {
+        String[] labels = {"Smooth GPS movement", "Zoom slider", "Coordinates", "Zoom level", "Search bar", "Destination icon",
+            "GPS recenter", "Double tap zoom", "Follow GPS on open"};
+        String[] keys = {"smooth", "zoom", "coords", "level", "search", "destination", "recenter", "doubletap", "follow"};
+        boolean[] selected = new boolean[keys.length];
+        for (int i = 0; i < keys.length; i++) selected[i] = mapOption(keys[i]);
+        new AlertDialog.Builder(this).setTitle("Map Settings")
+            .setMultiChoiceItems(labels, selected, (dialog, which, enabled) -> selected[which] = enabled)
+            .setNeutralButton("Go to map region", (dialog, which) -> {
+                if (archive != null) center(archive.center(), archive.zoom());
+            })
+            .setNegativeButton("Back", (dialog, which) -> showMapMenu())
+            .setPositiveButton("Apply", (dialog, which) -> {
+                var settings = getSharedPreferences("map_controls", MODE_PRIVATE).edit();
+                for (int i = 0; i < keys.length; i++) settings.putBoolean(keys[i], selected[i]);
+                settings.apply();
+                applyMapOptions();
+                refreshDestination();
+            }).show();
+    }
+
+    private void applyMapOptions() {
+        zoomControls.setVisibility(mapOption("zoom") ? View.VISIBLE : View.GONE);
+        searchControl.setVisibility(mapOption("search") ? View.VISIBLE : View.GONE);
+        recenterControl.setVisibility(mapOption("recenter") ? View.VISIBLE : View.GONE);
+        destinationControl.setVisibility(mapOption("destination") ? View.VISIBLE : View.GONE);
+        map.getUiSettings().setDoubleTapGesturesEnabled(mapOption("doubletap"));
+        refreshMapPosition();
     }
 
     private void chooseLayers() {
         boolean[] selected = layers.visibility();
         LinearLayout panel = mapPanel();
-        addLayerControls(panel, "Live", selected, LIVE_TRACK, LIVE_WAYPOINTS, CAR, GPS);
-        addLayerControls(panel, "Saved", selected, SAVED_TRACKS, WAYPOINTS, PLACES, CAR_HISTORY, LAST_GPS);
+        addLayerControls(panel, "Live", selected, LIVE_WAYPOINTS, CAR, LIVE_TRACK, GPS);
+        addLayerControls(panel, "Saved", selected, WAYPOINTS, CAR_HISTORY, SAVED_TRACKS, PLACES, LAST_GPS);
+        panel.addView(label("Other layers", 14));
+        var vector = MapLayers.Vector.values();
+        boolean[] vectorSelected = new boolean[vector.length];
+        for (MapLayers.Vector group : vector) {
+            vectorSelected[group.ordinal()] = layers.vector(group);
+            addLayerToggle(panel, group.label, vectorSelected, group.ordinal());
+        }
         new AlertDialog.Builder(this).setTitle("Layers").setView(scrollPanel(panel)).setNegativeButton("Cancel", null)
-            .setNeutralButton("Vector features", (dialog, which) -> chooseVectorFeatures())
+            .setNeutralButton("Back", (dialog, which) -> showMapMenu())
             .setPositiveButton("Apply layers", (dialog, which) -> {
                 layers.visibility(selected);
+                layers.vector(vectorSelected);
                 refreshLayerPreferences();
+                loadStyle(false);
             }).show();
     }
 
@@ -549,21 +685,31 @@ public final class MapsActivity extends Activity {
         heading.setTextColor(0xFFABC7D9);
         panel.addView(heading);
         for (MapLayers.Layer layer : group) {
-            CheckBox toggle = new CheckBox(this);
-            toggle.setText(layer.label);
-            toggle.setTextColor(0xFFF2F8FC);
-            toggle.setButtonTintList(ColorStateList.valueOf(0xFF90EAB8));
-            toggle.setChecked(selected[layer.ordinal()]);
-            toggle.setOnCheckedChangeListener((button, checked) -> selected[layer.ordinal()] = checked);
-            toggle.setPadding(dp(10), 0, dp(10), 0);
-            addPanelRow(panel, toggle);
+            addLayerToggle(panel, layer.label, selected, layer.ordinal());
         }
     }
 
+    private void addLayerToggle(LinearLayout panel, String title, boolean[] selection, int index) {
+        CheckBox toggle = new CheckBox(this);
+        toggle.setText(title);
+        toggle.setTextColor(0xFFF2F8FC);
+        toggle.setButtonTintList(ColorStateList.valueOf(0xFF90EAB8));
+        toggle.setChecked(selection[index]);
+        toggle.setOnCheckedChangeListener((button, checked) -> selection[index] = checked);
+        toggle.setPadding(dp(10), 0, dp(10), 0);
+        addPanelRow(panel, toggle);
+    }
+
     private void showMapChoices(String title, String[] choices, java.util.function.IntConsumer pick) {
+        showMapChoices(title, choices, pick, null);
+    }
+
+    private void showMapChoices(String title, String[] choices, java.util.function.IntConsumer pick, Runnable back) {
         LinearLayout panel = mapPanel();
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(title).setView(scrollPanel(panel))
-            .setNegativeButton("Close", null).create();
+        var builder = new AlertDialog.Builder(this).setTitle(title).setView(scrollPanel(panel))
+            .setNegativeButton("Cancel", null);
+        if (back != null) builder.setNeutralButton("Back", (window, which) -> back.run());
+        AlertDialog dialog = builder.create();
         for (int i = 0; i < choices.length; i++) {
             int index = i;
             Button choice = new Button(this);
@@ -605,45 +751,46 @@ public final class MapsActivity extends Activity {
         panel.addView(row, size);
     }
 
-    private void chooseVectorFeatures() {
-        var groups = MapLayers.Vector.values();
-        String[] names = new String[groups.length];
-        boolean[] selected = new boolean[groups.length];
-        for (int i = 0; i < groups.length; i++) {
-            names[i] = groups[i].label;
-            selected[i] = layers.vector(groups[i]);
-        }
-        new AlertDialog.Builder(this).setTitle("Vector features").setMultiChoiceItems(names, selected,
-            (dialog, item, checked) -> selected[item] = checked).setNegativeButton("Cancel", null)
-            .setPositiveButton("Apply", (dialog, which) -> {
-                layers.vector(selected);
-                loadStyle(false);
-            }).show();
+    private void showDataMenu() {
+        showMapChoices("Map Manager", new String[]{"Basemap", "Map Collections", "Map Library",
+            "Import PMTiles", "Track & waypoint files"}, item -> {
+                switch (item) {
+                    case 0 -> showMapChoices("Basemap", new String[]{"Vector PMTiles", "Satellite / raster PMTiles"},
+                        mode -> updateArchive(() -> OfflineMap.selectType(this, mode == 0), false, "Opening offline map…"),
+                        this::showDataMenu);
+                    case 1 -> showMapCollections();
+                    case 2 -> showLibrary();
+                    case 3 -> chooseArchive();
+                    case 4 -> startActivity(new Intent(this, GpxExchangeActivity.class));
+                    default -> { }
+                }
+            }, this::showMapMenu);
     }
 
-    private void showDataMenu() {
-        String[] items = {"Vector PMTiles", "Satellite / raster PMTiles", "Map library", "Saved track selection",
-            "Waypoint group selection", "Car pin history", "Play visible layers"};
-        showMapChoices("Map data", items, item -> {
-            switch (item) {
-                case 0, 1 -> updateArchive(() -> OfflineMap.selectType(this, item == 0), false, "Opening offline map…");
-                case 2 -> showLibrary();
-                case 3 -> {
-                    List<MapStore.Track> tracks = store.tracks();
-                    tracks.removeIf(track -> track.id() == TrackRecorder.activeTrack());
-                    selectMapItems(items[item], "tracks", tracks.stream().map(MapStore.Track::id).collect(Collectors.toList()),
-                        tracks.stream().map(MapStore.Track::title).collect(Collectors.toList()));
+    private void showMapCollections() {
+        List<String> items = new ArrayList<>(List.of("Saved tracks", "Saved waypoint groups", "Car location history",
+            "Live waypoints", "Track history"));
+        if (canPlayLayers()) items.add("Play visible layers");
+        showMapChoices("Map Collections", items.toArray(new String[0]), item -> {
+                switch (item) {
+                    case 0 -> {
+                        List<MapStore.Track> tracks = store.tracks();
+                        tracks.removeIf(track -> track.id() == TrackRecorder.activeTrack());
+                        selectMapItems("Saved tracks", "tracks", tracks.stream().map(MapStore.Track::id).collect(Collectors.toList()),
+                            tracks.stream().map(MapStore.Track::title).collect(Collectors.toList()));
+                    }
+                    case 1 -> {
+                        List<MapStore.Group> groups = store.groups();
+                        selectMapItems("Saved waypoint groups", "groups", groups.stream().map(MapStore.Group::id).collect(Collectors.toList()),
+                            groups.stream().map(MapStore.Group::name).collect(Collectors.toList()));
+                    }
+                    case 2 -> showCarHistory();
+                    case 3 -> WaypointSessions.manage(this, store, waypointGroup, this::refreshCollections);
+                    case 4 -> showTracks();
+                    case 5 -> startLayerPlayback();
+                    default -> { }
                 }
-                case 4 -> {
-                    List<MapStore.Group> groups = store.groups();
-                    selectMapItems(items[item], "groups", groups.stream().map(MapStore.Group::id).collect(Collectors.toList()),
-                        groups.stream().map(MapStore.Group::name).collect(Collectors.toList()));
-                }
-                case 5 -> showCarHistory();
-                case 6 -> startLayerPlayback();
-                default -> { }
-            }
-        });
+            }, this::showDataMenu);
     }
 
     private void selectMapItems(String title, String key, List<Long> ids, List<String> names) {
@@ -759,6 +906,7 @@ public final class MapsActivity extends Activity {
         double lon = data.getDoubleExtra(CollectionsActivity.LONGITUDE, 0);
         waypointGroup = data.getLongExtra(CollectionsActivity.MAP_GROUP, waypointGroup);
         pendingFocus = new LatLng(lat, lon);
+        if (data.getBooleanExtra(OfflineSearchActivity.DESTINATION, false)) setDestination(pendingFocus);
         focusPendingLocation();
         if (data.getBooleanExtra(OfflineSearchActivity.ROUTE, false)) {
             startActivityForResult(new Intent(this, OfflineRoutingActivity.class)
@@ -984,33 +1132,54 @@ public final class MapsActivity extends Activity {
             });
     }
 
-    private void saveMapPin(LatLng position) {
-        saveMapPin(position, null);
+    private void showLocationMenu(LatLng position) {
+        List<String> names = new ArrayList<>(List.of("Set destination", "Save place", "Save waypoint"));
+        List<Runnable> actions = new ArrayList<>(List.of(() -> setDestination(position),
+            () -> startActivityForResult(CollectionsActivity.newPlace(this, position.getLatitude(),
+                position.getLongitude(), null), COLLECTIONS), () -> nameWaypoint(position)));
+        var session = store.liveWaypointSession();
+        if (session != null) {
+            names.add("Mark live waypoint");
+            actions.add(() -> WaypointSessions.addPoint(this, store, session.id(), position.getLatitude(),
+                position.getLongitude(), System.currentTimeMillis(), null, this::refreshCollections));
+            names.add("End live waypoints");
+            actions.add(() -> WaypointSessions.finish(this, store, session, this::refreshCollections));
+        }
+        if (store.parking() == null) {
+            names.add("Save as car location");
+            actions.add(() -> showMapChoices("Save car location",
+                new String[]{"Current location", "Map center", "Pick on map", "This map location"}, item -> {
+                    switch (item) {
+                        case 0 -> startActivity(new Intent(this, GpsToolsActivity.class)
+                            .putExtra(GpsToolsActivity.SHORTCUT, GpsToolsActivity.Session.SAVE.name()));
+                        case 1 -> saveMappedCar(map.getCameraPosition().target);
+                        case 2 -> pickMapPoint(this::saveMappedCar);
+                        case 3 -> saveMappedCar(position);
+                        default -> { }
+                    }
+                }));
+        } else {
+            names.add("Remove car location");
+            actions.add(() -> new AlertDialog.Builder(this).setTitle("Remove car location?")
+                .setNegativeButton("Cancel", null).setPositiveButton("Remove", (dialog, which) -> {
+                    store.clearParking();
+                    refreshCollections();
+                }).show());
+        }
+        boolean recording = TrackRecorder.activeTrack() != 0;
+        names.add(recording ? "Stop live tracker" : "Start live tracker");
+        actions.add(recording ? () -> TrackRecorder.stop(this) : () ->
+            startActivity(new Intent(this, TrackLoggerActivity.class).setAction(TrackLoggerActivity.START)));
+        showMapChoices(String.format(Locale.US, "Map location · %.5f, %.5f", position.getLatitude(),
+            position.getLongitude()), names.toArray(new String[0]), item -> actions.get(item).run());
     }
 
-    private void saveMapPin(LatLng position, Location fix) {
-        MapStore.WaypointSession active = store.liveWaypointSession();
-        new AlertDialog.Builder(this).setTitle("Save map position").setItems(
-            active == null ? new String[]{"Waypoint", "Saved place", "Car pin"}
-                : new String[]{"Waypoint", "Saved place", "Car pin", "Live waypoint · " + active.groupName()}, (dialog, item) -> {
-                if (item == 0) {
-                    nameWaypoint(position);
-                } else if (item == 1) {
-                    Intent place = CollectionsActivity.newPlace(this, position.getLatitude(), position.getLongitude(), fix);
-                    startActivityForResult(place, COLLECTIONS);
-                } else if (item == 3) {
-                    WaypointSessions.addPoint(this, store, active.id(), position.getLatitude(), position.getLongitude(),
-                        fix == null ? System.currentTimeMillis() : fix.getTime(),
-                        fix != null && fix.hasAltitude() ? fix.getAltitude() : null, this::refreshCollections);
-                } else {
-                    store.saveParking(new MapStore.Parking(position.getLatitude(), position.getLongitude(),
-                        System.currentTimeMillis(), fix == null ? 0 : fix.getAccuracy()));
-                    if (map != null) {
-                        map.getStyle(this::displayCollections);
-                    }
-                    message("Car pin saved.");
-                }
-            }).setNegativeButton("Cancel", null).show();
+    private void saveMappedCar(LatLng position) {
+        if (position == null) return;
+        store.saveParking(new MapStore.Parking(position.getLatitude(), position.getLongitude(),
+            System.currentTimeMillis(), 0));
+        refreshCollections();
+        message("Car location saved.");
     }
 
     private List<MapStore.Waypoint> visibleWaypoints() {
@@ -1048,8 +1217,8 @@ public final class MapsActivity extends Activity {
         MapStyle.positions(style, "parking", marker(layers.visible(CAR) ? store.parking() : null));
         MapStyle.positions(style, "parking-history", history);
         renderLocation(style);
-        layerPlaybackAvailable = !savedLayer.isEmpty() || !history.isEmpty() || !liveWaypoints.isEmpty()
-            || waypoints.stream().anyMatch(point -> point.time() != MapStore.UNKNOWN_TIME);
+        layerMarkerCount = history.size() + liveWaypoints.size()
+            + (int) waypoints.stream().filter(point -> point.time() != MapStore.UNKNOWN_TIME).count();
         refreshPlaybackControls();
     }
 
@@ -1125,7 +1294,13 @@ public final class MapsActivity extends Activity {
         if (map != null) {
             map.getStyle(this::renderLocation);
             if (!playheadVisible && (centerNextFix || followGps)) {
-                center(new LatLng(fix.getLatitude(), fix.getLongitude()), Math.max(15, map.getCameraPosition().zoom));
+                LatLng position = new LatLng(fix.getLatitude(), fix.getLongitude());
+                double zoom = Math.max(15, map.getCameraPosition().zoom);
+                if (mapOption("smooth") && !centerNextFix) {
+                    map.easeCamera(CameraUpdateFactory.newLatLngZoom(position, zoom), 350);
+                } else {
+                    center(position, zoom);
+                }
                 centerNextFix = false;
                 watchLocation();
             }
@@ -1224,7 +1399,9 @@ public final class MapsActivity extends Activity {
 
     private void stopGuidance() {
         calculatedPreview = null;
+        destinationPin = null;
         guidance.stop();
+        refreshDestination();
         guidedTrack = 0;
         updateGuidanceRoute();
     }
@@ -1305,7 +1482,9 @@ public final class MapsActivity extends Activity {
         if (!guidance.active() && calculatedPreview != null) {
             MapStyle.guidancePosition(style, calculatedPreview.route().destination(), calculatedPreview.start(), null);
         } else {
-            MapStyle.guidancePosition(style, guidance.target(), guidance.current(), guidance.aim());
+            GuidanceGeometry.Position target = guidance.target();
+            if (target == null && destinationPin != null && mapOption("destination")) target = destinationPosition();
+            MapStyle.guidancePosition(style, target, guidance.current(), guidance.aim());
         }
     }
 
@@ -1807,14 +1986,20 @@ public final class MapsActivity extends Activity {
         return (speed == 5 ? "0.5" : Integer.toString(speed / 10)) + "×";
     }
 
+    private boolean canPlayLayers() {
+        return layerMarkerCount + savedLayer.stream().flatMap(slice -> slice.samples().stream())
+            .filter(sample -> sample.fix().time() != MapStore.UNKNOWN_TIME)
+            .limit(Math.max(0, 2 - layerMarkerCount)).count() >= 2;
+    }
+
     private void refreshPlaybackControls() {
         boolean canPlay = (playingLayers || selectedTrack != 0) && duration() > 0;
         boolean canShow = (guidance == null || !guidance.active()) && calculatedPreview == null;
         guideTrackButton.setVisibility(selectedTrack != 0 && route.size() >= 2 ? View.VISIBLE : View.GONE);
-        boolean canStart = canPlay || layerPlaybackAvailable;
+        boolean canStart = canPlay || canPlayLayers();
         playButton.setVisibility(canShow && canStart ? View.VISIBLE : View.GONE);
         playbackControls.setVisibility(canShow && canPlay ? View.VISIBLE : View.GONE);
-        playButton.setEnabled(canPlay || layerPlaybackAvailable);
+        playButton.setEnabled(canStart);
         String action = playbackStarted >= 0 ? "Pause" : playbackOffset >= duration() && canPlay
             ? "Replay" : canPlay ? "Play" : "Play layers";
         playButton.setText(action);
@@ -1946,6 +2131,10 @@ public final class MapsActivity extends Activity {
         }
         state.putBundle("map", mapState);
         state.putLong(SELECTED_TRACK, selectedTrack);
+        if (destinationPin != null) {
+            state.putDouble("destination_lat", destinationPin.getLatitude());
+            state.putDouble("destination_lon", destinationPin.getLongitude());
+        }
         state.putInt("playback_speed_tenths", playbackSpeed);
         state.putBoolean("map_centered", centered);
         state.putLong("waypoint_group", waypointGroup);

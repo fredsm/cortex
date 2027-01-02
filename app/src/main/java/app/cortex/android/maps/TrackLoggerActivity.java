@@ -52,8 +52,10 @@ public final class TrackLoggerActivity extends Activity {
         }
         LinearLayout content = CollectionsActivity.page(this, "Track Logger");
         status = CollectionsActivity.label(this, "", 17);
+        status.setGravity(android.view.Gravity.CENTER);
         content.addView(status);
         metrics = CollectionsActivity.label(this, "", 16);
+        metrics.setGravity(android.view.Gravity.CENTER);
         content.addView(metrics);
         record = CollectionsActivity.button(content, "Start recording", () -> {
             if (TrackRecorder.activeTrack() == 0) {
@@ -62,11 +64,15 @@ public final class TrackLoggerActivity extends Activity {
                 TrackRecorder.stop(this);
             }
         });
+        record.setMinimumHeight((int) (64 * getResources().getDisplayMetrics().density));
         pause = CollectionsActivity.button(content, "Pause recording", () -> TrackRecorder.togglePause(this));
         interval = CollectionsActivity.button(content, TrackTools.intervalLabel(this),
             () -> TrackTools.chooseInterval(this, () -> interval.setText(TrackTools.intervalLabel(this))));
-        CollectionsActivity.button(content, "Open Maps", () -> startActivity(new Intent(this, MapsActivity.class)));
-        CollectionsActivity.button(content, "History", this::history);
+        CollectionsActivity.styleToolButton(interval, 0xFF236397);
+        LinearLayout shortcuts = new LinearLayout(this);
+        content.addView(shortcuts);
+        CollectionsActivity.rowButton(shortcuts, "Open Maps", () -> startActivity(new Intent(this, MapsActivity.class)));
+        CollectionsActivity.rowButton(shortcuts, "History", this::history);
         CollectionsActivity.button(content, "Track files", () -> startActivity(new Intent(this, GpxExchangeActivity.class)));
     }
 

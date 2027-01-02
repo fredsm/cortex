@@ -106,24 +106,29 @@ public final class CollectionsActivity extends Activity {
             content.addView(favorites);
             button(content, "Add place", () -> editPlace(null));
         } else {
-            LinearLayout tools = new LinearLayout(this);
-            tools.setOrientation(LinearLayout.HORIZONTAL);
-            content.addView(tools);
-            groupButton = rowButton(tools, "All groups", this::chooseGroup);
-            rowButton(tools, "Manage groups", this::manageGroups);
-            rowButton(tools, "Show group on map", () -> showOnMap(null, null, currentGroup));
-            button(content, "Save current position", () -> startActivity(new Intent(this, GpsToolsActivity.class)
-                .putExtra(GpsToolsActivity.SHORTCUT, GpsToolsActivity.Session.WAYPOINT.name())
-                .putExtra(MAP_GROUP, currentGroup)));
-            LinearLayout sessions = new LinearLayout(this);
-            content.addView(sessions);
-            rowButton(sessions, "Live waypoints", () -> WaypointSessions.manage(this, store, currentGroup, this::refresh));
-            rowButton(sessions, "Session history", () -> WaypointSessions.history(this, store));
+            groupButton = button(content, "All groups", this::chooseGroup);
+            styleToolButton(groupButton, 0xFF214863);
         }
         empty = label(this, "", 15);
         content.addView(empty);
         list = new ListView(this);
         content.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        if (!placesMode) {
+            LinearLayout pointActions = new LinearLayout(this);
+            content.addView(pointActions);
+            rowButton(pointActions, "Save current", () -> startActivity(new Intent(this, GpsToolsActivity.class)
+                .putExtra(GpsToolsActivity.SHORTCUT, GpsToolsActivity.Session.WAYPOINT.name())
+                .putExtra(MAP_GROUP, currentGroup)));
+            rowButton(pointActions, "Show group on map", () -> showOnMap(null, null, currentGroup));
+            LinearLayout groupActions = new LinearLayout(this);
+            content.addView(groupActions);
+            rowButton(groupActions, "New group", () -> editGroup(0, ""));
+            rowButton(groupActions, "Manage groups", this::manageGroups);
+            LinearLayout sessions = new LinearLayout(this);
+            content.addView(sessions);
+            rowButton(sessions, "Live waypoints", () -> WaypointSessions.manage(this, store, currentGroup, this::refresh));
+            rowButton(sessions, "Session history", () -> WaypointSessions.history(this, store));
+        }
         if (search != null) {
             search.addTextChangedListener(new TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
@@ -477,9 +482,16 @@ public final class CollectionsActivity extends Activity {
         return button;
     }
 
-    private static Button rowButton(LinearLayout parent, String text, Runnable action) {
+    static void styleToolButton(Button button, int color) {
+        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(color));
+        button.setTextColor(0xFFF1F8FF);
+        button.setMinHeight(Math.round(48 * button.getResources().getDisplayMetrics().density));
+    }
+
+    static Button rowButton(LinearLayout parent, String text, Runnable action) {
         Button button = button(parent, text, action);
         button.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+        styleToolButton(button, 0xFF214863);
         return button;
     }
 

@@ -30,7 +30,8 @@ import app.cortex.android.maps.GpsTool;
 
 import java.io.File;
 import java.net.URI;
-import java.util.Collections;
+import android.view.DragEvent;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 
@@ -51,7 +52,6 @@ public final class MainActivity extends Activity {
     private static final String ADD_ONS = "add-ons";
     private static final String UPDATES = "updates";
     private static final String ACTIONS = "actions";
-    private static final String REORDER_ACTIONS = "reorder-actions";
     private static final int INSTALL_REQUEST = 1;
 
     private final FeatureCatalog catalog = new FeatureCatalog();
@@ -125,7 +125,6 @@ public final class MainActivity extends Activity {
             case HOME -> finish();
             case POWER -> open(powerParent);
             case ADD_ONS, UPDATES -> open(SETTINGS);
-            case REORDER_ACTIONS -> open(ACTIONS);
             default -> open(HOME);
         }
     }
@@ -161,7 +160,6 @@ public final class MainActivity extends Activity {
             case UPDATES -> showUpdates();
             case "maps" -> showGpsTools();
             case ACTIONS -> showActions();
-            case REORDER_ACTIONS -> showActionOrder();
             default -> {
                 FeatureCatalog.Feature feature = catalog.find(screen).orElse(null);
                 if (feature == null) {
@@ -199,78 +197,122 @@ public final class MainActivity extends Activity {
         header.addView(iconButton(GlyphView.Glyph.SETTINGS, "Settings", () -> open(SETTINGS)));
         add(header, 0);
 
-        heading("Workspace", 38, 28);
-        add(actionRow(GlyphView.Glyph.BOLT, ACCENT, "Power profile", powerProfile.label,
-            ACCENT_SURFACE, () -> open(POWER)), 16);
         UpdateClient.Release availableRelease = updates.release();
         if (availableRelease != null) {
             add(actionRow(GlyphView.Glyph.UPDATE, 0xFFB7D6FF, "Cortex update available",
                 availableRelease.versionName(), SURFACE, () -> open(UPDATES)), 10);
         }
 
-        heading("Tools", 20, 28);
-        List<FeatureCatalog.Feature> features = catalog.all();
-        var configuration = getResources().getConfiguration();
-        boolean twoColumns = configuration.screenWidthDp >= 360 && configuration.fontScale <= 1.2f;
-        if (!twoColumns) {
-            for (FeatureCatalog.Feature feature : features) {
-                add(featureCard(feature), 10);
-            }
-            return;
+        List<View> tiles = new ArrayList<>();
+        for (FeatureCatalog.Feature feature : catalog.all()) {
+            tiles.add(featureCard(feature));
         }
-        for (int index = 0; index < features.size(); index += 2) {
-            LinearLayout pair = row();
-            pair.setGravity(Gravity.TOP);
-            pair.addView(featureCard(features.get(index)), new LinearLayout.LayoutParams(0, WRAP, 1));
-            LinearLayout.LayoutParams second = new LinearLayout.LayoutParams(0, WRAP, 1);
-            second.setMarginStart(dp(12));
-            if (index + 1 < features.size()) {
-                pair.addView(featureCard(features.get(index + 1)), second);
-            } else {
-                pair.addView(new View(this), second);
-            }
-            add(pair, 12);
-        }
+        addTileGrid(tiles, 2, 5, dp(80), 10);
     }
 
     private View featureCard(FeatureCatalog.Feature feature) {
         LinearLayout card = column();
-        card.setPadding(dp(16), dp(16), dp(14), dp(16));
-        card.setMinimumHeight(dp(146));
-        LinearLayout top = row();
-        top.addView(iconTile(feature.glyph(), feature.accent(), 40));
-        top.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
-        top.addView(glyph(GlyphView.Glyph.NEXT, MUTED, 15));
-        card.addView(top, new LinearLayout.LayoutParams(MATCH, WRAP));
-        append(card, label(feature.title(), 19, TEXT, "sans-serif-medium"), 13);
-        append(card, label(feature.description(), 13, MUTED, "sans-serif"), 3);
-        makeButton(card, feature.title(), SURFACE, BORDER, 19, () -> open(feature.id()));
+        card.setGravity(Gravity.CENTER);
+        card.setPadding(dp(8), dp(6), dp(8), dp(6));
+        card.addView(iconTile(feature.glyph(), feature.accent(), 38));
+        TextView title = label(feature.title(), 16, TEXT, "sans-serif-medium");
+        title.setGravity(Gravity.CENTER);
+        append(card, title, 6);
+        makeButton(card, feature.title(), SURFACE, BORDER, 17, () -> open(feature.id()));
         return card;
     }
 
+    private void addTileGrid(List<View> tiles, int columns, int rows, int minimumHeight, int gapDp) {
+        LinearLayout grid = column();
+        int gap = dp(gapDp);
+        for (int start = 0; start < tiles.size(); start += columns) {
+            LinearLayout tileRow = row();
+            for (int col = 0; col < columns; col++) {
+                int index = start + col;
+                var size = new LinearLayout.LayoutParams(0, MATCH, 1);
+                if (col != 0) size.setMarginStart(gap);
+                tileRow.addView(index < tiles.size() ? tiles.get(index) : new View(this), size);
+            }
+            append(grid, tileRow, start == 0 ? 0 : gapDp);
+            tileRow.getLayoutParams().height = minimumHeight;
+        }
+        add(grid, gapDp);
+        ScrollView viewport = scroll;
+        viewport.getViewTreeObserver().addOnGlobalLayoutListener(new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+            @Override public void onGlobalLayout() {
+                viewport.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                int bottom = viewport.getHeight() - viewport.getPaddingTop() - viewport.getPaddingBottom();
+                int height = Math.max(minimumHeight, (bottom - grid.getTop()
+                    - dp(12) - gap * (rows - 1)) / rows);
+                for (int i = 0; i < grid.getChildCount(); i++) {
+                    View child = grid.getChildAt(i);
+                    child.getLayoutParams().height = height;
+                    child.requestLayout();
+                }
+            }
+        });
+    }
+
     private void showActions() {
-        pageHeader("Actions");
-        add(actionRow(GlyphView.Glyph.SETTINGS, ACCENT, "Choose actions",
-            null, ACCENT_SURFACE, this::chooseActions), 16);
-        List<ActionRegistry.Action> visible = actions.visible(actions.selected(this));
-        if (visible.size() > 1) {
-            add(actionRow(GlyphView.Glyph.UP, ACCENT, "Reorder actions",
-                null, SURFACE, () -> open(REORDER_ACTIONS)), 10);
+        LinearLayout header = row();
+        header.addView(iconButton(GlyphView.Glyph.BACK, "Back", this::navigateBack));
+        TextView title = label("Actions", 23, TEXT, "sans-serif-medium");
+        var titleSize = new LinearLayout.LayoutParams(0, WRAP, 1);
+        titleSize.setMarginStart(dp(12));
+        header.addView(title, titleSize);
+        header.addView(iconButton(GlyphView.Glyph.ADD, "Add or remove actions", this::chooseActions));
+        add(header, 0);
+
+        List<View> tiles = new ArrayList<>();
+        for (ActionRegistry.Action action : actions.visible(actions.selected(this))) {
+            LinearLayout tile = column();
+            tile.setGravity(Gravity.CENTER);
+            tile.setPadding(dp(5), 0, dp(5), 0);
+            TextView text = label(action.title(), 12, TEXT, "sans-serif-medium");
+            text.setGravity(Gravity.CENTER);
+            text.setMaxLines(2);
+            text.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            tile.addView(text, new LinearLayout.LayoutParams(MATCH, WRAP));
+            makeButton(tile, action.title(), SURFACE, BORDER, 9, () -> action.run().accept(this));
+            tile.setOnLongClickListener(view ->
+                view.startDragAndDrop(null, new View.DragShadowBuilder(view), action, 0));
+            tile.setOnDragListener((view, event) -> {
+                if (!(event.getLocalState() instanceof ActionRegistry.Action moving)) return false;
+                switch (event.getAction()) {
+                    case DragEvent.ACTION_DRAG_ENTERED -> view.setAlpha(0.56f);
+                    case DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED -> view.setAlpha(1f);
+                    case DragEvent.ACTION_DROP -> moveAction(moving.id(), action.id());
+                    default -> { }
+                }
+                return true;
+            });
+            tiles.add(tile);
         }
-        for (ActionRegistry.Action action : visible) {
-            FeatureCatalog.Feature feature = catalog.find(action.feature()).orElse(null);
-            add(actionRow(feature == null ? GlyphView.Glyph.BOLT : feature.glyph(),
-                feature == null ? ACCENT : feature.accent(), action.title(), action.detail(), SURFACE,
-                () -> action.run().accept(this)), 10);
-        }
-        if (visible.isEmpty()) {
-            add(label("Choose actions to add shortcuts here.", 15, MUTED, "sans-serif"), 16);
+        if (tiles.isEmpty()) {
+            add(label("Use + to add shortcuts.", 15, MUTED, "sans-serif"), 16);
+        } else {
+            addTileGrid(tiles, 3, 15, dp(34), 3);
         }
     }
 
+    private void moveAction(String from, String to) {
+        if (from.equals(to)) return;
+        List<String> order = actions.selected(this);
+        int oldIndex = order.indexOf(from);
+        int newIndex = order.indexOf(to);
+        if (oldIndex < 0 || newIndex < 0) return;
+        order.remove(oldIndex);
+        order.add(newIndex, from);
+        actions.save(this, order);
+        int position = scroll.getScrollY();
+        scroll.post(() -> {
+            render();
+            scroll.post(() -> scroll.scrollTo(0, position));
+        });
+    }
+
     private void showGpsTools() {
-        pageHeader("Workspace");
-        heading("Maps & GPS", 30, 22);
+        pageHeader("Maps & GPS");
         for (GpsTool tool : GpsTool.values()) {
             add(actionRow(GlyphView.Glyph.MAP, 0xFFB7D6FF, tool.title, tool.description,
                 SURFACE, () -> tool.open(this)), 10);
@@ -308,42 +350,6 @@ public final class MainActivity extends Activity {
                 actions.save(this, order);
                 render();
             }).show();
-    }
-
-    private void showActionOrder() {
-        pageHeader("Actions");
-        heading("Reorder actions", 26, 18);
-        List<String> order = actions.selected(this);
-        List<ActionRegistry.Action> visible = actions.visible(order);
-        for (int index = 0; index < visible.size(); index++) {
-            ActionRegistry.Action action = visible.get(index);
-            LinearLayout entry = row();
-            entry.setPadding(dp(12), dp(8), dp(8), dp(8));
-            entry.setBackground(shape(SURFACE, BORDER, 15));
-            entry.addView(label(action.title(), 16, TEXT, "sans-serif-medium"),
-                new LinearLayout.LayoutParams(0, WRAP, 1));
-            String previous = index == 0 ? null : visible.get(index - 1).id();
-            String next = index == visible.size() - 1 ? null : visible.get(index + 1).id();
-            entry.addView(moveButton(action, previous, GlyphView.Glyph.UP, "up", order));
-            entry.addView(moveButton(action, next, GlyphView.Glyph.DOWN, "down", order));
-            add(entry, 8);
-        }
-    }
-
-    private View moveButton(ActionRegistry.Action action, String adjacent, GlyphView.Glyph direction,
-                            String label, List<String> order) {
-        View control = iconButton(direction, "Move " + action.title() + " " + label, () -> {
-            Collections.swap(order, order.indexOf(action.id()), order.indexOf(adjacent));
-            actions.save(this, order);
-            int currentScroll = scroll.getScrollY();
-            render();
-            scroll.post(() -> scroll.scrollTo(0, currentScroll));
-        });
-        control.setEnabled(adjacent != null);
-        if (adjacent == null) {
-            control.setAlpha(0.35f);
-        }
-        return control;
     }
 
     private void showFeature(FeatureCatalog.Feature feature) {
